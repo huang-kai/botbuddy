@@ -58,10 +58,11 @@ def configure_shell(environment):
 def prepare_dependencies(source):
     # 校验安装目标与系统依赖，不能误用下载目录或其他应用的 PYTHONPATH。
     environment = dict(os.environ, PYTHONPATH=str(source / '_deps'))
-    check = [sys.executable, '-c', 'import yaml; assert callable(yaml.safe_dump)']
+    check = [sys.executable, '-c', 'import yaml, websockets; from websockets.sync.client import connect; '
+             'assert callable(yaml.safe_dump) and websockets.__version__ == "15.0.1"']
     if subprocess.run(check, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
         return
-    print('安装 YAML 依赖到应用目录 _deps/…', flush=True)
+    print('安装平台依赖到应用目录 _deps/…', flush=True)
     try:
         subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
                         '--retries', '1', '--timeout', '15', '--target', str(source / '_deps'),
@@ -69,7 +70,7 @@ def prepare_dependencies(source):
         sys.path.insert(0, str(source / '_deps'))
         subprocess.run(check, env=environment, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        raise RuntimeError('YAML 依赖安装失败，请检查 pip 和网络后重试。') from None
+        raise RuntimeError('平台依赖安装失败，请检查 pip 和网络后重试。') from None
 
 
 def prepare_logs(directory):

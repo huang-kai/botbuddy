@@ -309,6 +309,20 @@ class SkillProcessRuntimeTests(unittest.TestCase):
         self.assertEqual(self.executed(), ['abnormal', 'ok'])
         self.assertFalse((self.data / 'cleanup-unconfirmed.json').exists())
 
+    def test_already_released_device_does_not_run_recovery(self):
+        module = self.registry.load('media-fixture')
+        module._verify(self.context, recover=True)
+        self.assertFalse((self.data / 'recovered').exists())
+
+    def test_cleanup_confirmation_is_consumed_once_for_host_handoff(self):
+        module = self.registry.load('media-fixture')
+        execute(self.plan(self.task()), self.registry, self.context, announce=lambda _: None)
+        self.assertTrue(module.take_cleanup_confirmation())
+        self.assertFalse(module.take_cleanup_confirmation())
+        execute(self.plan(self.task('next')), self.registry, self.context, announce=lambda _: None)
+        module.preflight('play', {'mode': 'ok'}, self.context)
+        self.assertFalse(module.take_cleanup_confirmation())
+
     def test_exclusive_process_crash_recovers_before_next_task_runs(self):
         self.registry.skills['media-fixture']['actions']['play']['interaction'] = 'exclusive'
         announcements = []

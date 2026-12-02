@@ -25,7 +25,7 @@ class ReleaseManifestTests(unittest.TestCase):
         (self.source / 'release.json').write_bytes((ROOT / 'release.json').read_bytes())
         (self.source / 'CHANGELOG.md').write_text(f'# 更新日志\n\n## [{__version__}] - 2026-10-29\n\n本次更新。\n\n## 1.0.0\n\n旧版本。\n')
         self.skills = []
-        for name, version in [('diangetai', '0.4.2'), ('yeelight', '0.3.2'), ('chengyu-chain', '0.2.1')]:
+        for name, version in [('diangetai', '0.4.3'), ('yeelight', '0.3.2'), ('chengyu-chain', '0.2.2')]:
             skill = self.root / name
             (skill / 'cfg').mkdir(parents=True)
             (skill / 'SKILL.md').write_text('---\nname: ' + name + '\ndescription: 测试\n---\n测试。')
@@ -38,7 +38,7 @@ class ReleaseManifestTests(unittest.TestCase):
         with patch.object(builder, 'ROOT', self.source):
             paths = builder.build_releases(self.root / 'output', self.skills, release=True)
         self.assertEqual({path.name for path in paths}, {
-            f'botbuddy-{__version__}.rpk', 'diangetai-0.4.2.rpk', 'yeelight-0.3.2.rpk', 'chengyu-chain-0.2.1.rpk', f'botbuddy-{__version__}-core.rpk', 'release.json', 'release-notes.md', 'SHA256SUMS'})
+            f'botbuddy-{__version__}.rpk', 'diangetai-0.4.3.rpk', 'yeelight-0.3.2.rpk', 'chengyu-chain-0.2.2.rpk', f'botbuddy-{__version__}-core.rpk', 'release.json', 'release-notes.md', 'SHA256SUMS'})
         output = self.root / 'output'
         manifest = load_release(output / 'release.json')
         self.assertEqual(manifest['framework']['sha256'], hashlib.sha256((output / f'botbuddy-{__version__}.rpk').read_bytes()).hexdigest())
@@ -119,7 +119,7 @@ class ReleaseManifestTests(unittest.TestCase):
                     builder.build_releases(self.root / 'output', skills, framework=framework, release=True)
             path = self.skills[0] / 'cfg/pkg.yaml'
             metadata = json.loads(path.read_text())
-            metadata['version'] = '0.4.3'
+            metadata['version'] = '8.0.0'
             path.write_text(json.dumps(metadata))
             with self.assertRaises(ValueError):
                 builder.build_releases(self.root / 'output', self.skills, release=True)

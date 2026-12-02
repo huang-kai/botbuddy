@@ -13,9 +13,10 @@ import urllib.error
 import urllib.request
 import wave
 
+from .protocols import speech_protocol
 from botbuddy.providers.errors import AsrError, AsrNetworkError, is_network_error
 
-# 两个已实现的请求协议；向导的候选列表由 providers.yaml 维护。
+# 两个已实现的请求协议；向导候选来自云端目录，出现新模型不等于协议已适配。
 MODEL = 'qwen3-asr-flash'
 NEW_MODEL = 'qwen-audio-3.1-asr-flash'
 SAMPLE = 'https://dashscope.oss-cn-beijing.aliyuncs.com/audios/welcome.mp3'
@@ -86,9 +87,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def request_payload(audio, config, model=None, vocabulary=None):
     model = model or config.get('model', MODEL)
-    if model not in (MODEL, NEW_MODEL):
+    protocol = speech_protocol('asr', model)
+    if protocol not in ('chat', 'multimodal'):
         raise AsrError('不支持的 ASR 模型。')
-    if model == NEW_MODEL:
+    if protocol == 'multimodal':
         words = {word: 4 for word in dict.fromkeys(vocabulary or [])
                  if isinstance(word, str) and word.strip() and len(word) <= 15
                  and not any(ord(c) < 32 for c in word)}
@@ -114,6 +116,22 @@ def request_payload(audio, config, model=None, vocabulary=None):
 
 
 def recognize(audio, config, model=None, vocabulary=None):
+    model = model or config.get('model', MODEL)
+    protocol = speech_protocol('asr', model)
+    if protocol in ('inference-ws', 'qwen-ws'):
+        from . import realtime
+        if audio == SAMPLE:
+            wav = (Path(__file__).resolve().parents[4] / 'resource/voice/connection-check.wav').read_bytes()
+        elif audio.startswith('data:audio/wav;base64,'):
+            wav = base64.b64decode(audio.partition(',')[2], validate=True)
+        else:
+            raise AsrError('实时 ASR 需要本地 WAV 音频。')
+        try:
+            return realtime.recognize_pcm(config['api_host'], config['api_key'], model, protocol, wav)
+        except realtime.RealtimeNetworkError as error:
+            raise AsrNetworkError(str(error)) from None
+        except realtime.RealtimeError as error:
+            raise AsrError(str(error)) from None
     url, body = request_payload(audio, config, model, vocabulary)
     request = urllib.request.Request(url,
         data=json.dumps(body).encode(), method='POST',
@@ -134,7 +152,7 @@ def recognize(audio, config, model=None, vocabulary=None):
         elapsed = time.monotonic() - started
         details = http_error_details(error)
         request_log('http_error', elapsed, http_status=status, **details)
-        if status == 400 and body['model'] == NEW_MODEL and details.get('reason') == 'no_words':
+        if status == 400 and 'input' in body and details.get('reason') == 'no_words':
             return ''
         hints = {401: '核对密钥与地域', 403: '核对模型权限',
                  404: '核对 API Host 和模型', 429: '核对配额、余额或限流'}
@@ -150,7 +168,7 @@ def recognize(audio, config, model=None, vocabulary=None):
             raise AsrNetworkError('ASR 网络连接失败或超时，请核对当前网络连接。') from None
         raise AsrError('ASR 请求失败，请核对服务连接配置。') from None
     try:
-        text = (result['output']['text'] if body['model'] == NEW_MODEL
+        text = (result['output']['text'] if 'input' in body
                 else result['choices'][0]['message']['content'])
     except (KeyError, IndexError, TypeError):
         raise AsrError('ASR 返回结构不符合预期。') from None

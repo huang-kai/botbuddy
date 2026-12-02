@@ -1,11 +1,15 @@
 """安装用 SSH 连接与专用公钥配置；仅用标准库，密码交给 ssh 终端读取。"""
 from contextlib import contextmanager
+import fcntl
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
+import sys
 import tempfile
 
 BRAIN_HOST = 'run@10.1.1.101'
@@ -43,7 +47,7 @@ def prepare_ssh_directory():
         raise RuntimeError('SSH 目录是符号链接，请先检查其权限；未修改链接目标。')
     directory.mkdir(exist_ok=True, mode=0o700)
     if not os.access(directory, os.W_OK):
-        print('需要管理员权限准备当前用户的 SSH 目录；保留已有密钥和授权文件。', flush=True)
+        print('需要管理员权限准备当前用户的 SSH 目录；保留已有密钥和授权文件。', file=sys.stderr, flush=True)
         try:
             # 部分原厂镜像的 ~/.ssh 属于 root；只调整目录本身，不递归修改文件。
             subprocess.run(['sudo', 'install', '-d', '-m', '700', '-o', str(os.getuid()),
@@ -93,7 +97,7 @@ def remote_identity(ssh, host, expected):
 def passwordless(host, options=()):
     # 不复用 socket，避免把临时密码会话误判为已具备免密认证。
     result = subprocess.run([*ssh_base(), '-S', 'none', '-o', 'BatchMode=yes',
-                             '-o', 'StrictHostKeyChecking=yes', *options, '-T', host, 'true'],
+                             *options, '-o', 'StrictHostKeyChecking=yes', '-T', host, 'true'],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
     return result.returncode == 0
 
@@ -127,35 +131,56 @@ def configure_host(host, key):
             temporary.unlink(missing_ok=True)
 
 
-def authorize_key(ssh, host, public_key):
-    # 公钥通过 stdin 传递；不读取或传输私钥，不覆盖其他授权。
-    code = """import fcntl, os, shlex, sys
-from pathlib import Path
-key = sys.stdin.read().strip().split()
-assert len(key) >= 2 and key[0] == 'ssh-ed25519'
-directory = Path.home() / '.ssh'
-directory.mkdir(mode=0o700, exist_ok=True)
-path = directory / 'authorized_keys'
-fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
-with os.fdopen(fd, 'r+') as output:
-    fcntl.flock(output, fcntl.LOCK_EX)
-    original = output.read()
-    found = False
-    for line in original.splitlines():
-        if not line.strip() or line.lstrip().startswith('#'): continue
-        try: fields = shlex.split(line)
-        except ValueError: continue
-        if any(fields[i:i+2] == key[:2] for i in range(len(fields) - 1)):
-            found = True
-            break
-    if not found:
-        output.write(('\\n' if original and not original.endswith('\\n') else '')
-                     + 'restrict ' + ' '.join(key[:2]) + ' botbuddy\\n')
+def add_peer_key(public, peer):
+    parts = public.split()
+    if len(parts) < 2 or parts[0] != 'ssh-ed25519' or not re.fullmatch(r'[A-Za-z0-9+/]+=*', parts[1]):
+        raise ValueError('跨板连接返回的 SSH 公钥无效。')
+    options = 'from="' + peer.split('@')[1] + '",restrict' if peer else 'restrict'
+    if peer == MOTION_HOST:
+        options += ',pty'
+    directory = prepare_ssh_directory()
+    path = directory / 'authorized_keys'
+    # 部分镜像的授权文件可读但属于 root。在已获准写入的用户目录中复制原内容。
+    if path.is_symlink() or (path.exists() and not stat.S_ISREG(path.stat().st_mode)):
+        raise RuntimeError('SSH 授权文件不是普通文件。')
+    if path.exists() and not os.access(path, os.W_OK):
+        with path.open('rb') as original:
+            fcntl.flock(original, fcntl.LOCK_EX)
+            if os.path.samestat(os.fstat(original.fileno()), path.stat()):
+                with tempfile.NamedTemporaryFile(dir=directory, delete=False) as owned:
+                    temporary = Path(owned.name)
+                    try:
+                        owned.write(original.read())
+                        owned.flush()
+                        os.fsync(owned.fileno())
+                        temporary.replace(path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+') as output:
+        fcntl.flock(output, fcntl.LOCK_EX)
+        original = output.read()
+        for line in original.splitlines():
+            if line.lstrip().startswith('#'):
+                continue
+            try:
+                fields = shlex.split(line)
+            except ValueError:
+                continue
+            if any(fields[i:i+2] == parts[:2] for i in (0, 1)):
+                return
+        if original and not original.endswith('\n'):
+            output.write('\n')
+        output.write(options + ' ' + ' '.join(parts[:2]) + ' botbuddy\n')
         output.flush()
         os.fsync(output.fileno())
-"""
-    subprocess.run([*ssh, '-T', host, 'python3 -c ' + shlex.quote(code)],
-                   input=public_key, text=True, check=True, timeout=20)
+
+
+def authorize_key(ssh, host, public):
+    # 独立向导运行时运控板可能没有安装包。发送同一份仅依赖标准库的授权实现。
+    code = Path(__file__).read_text()
+    subprocess.run([*ssh, '-T', host, shlex.join(['python3', '-c', code, 'authorize-voice'])],
+                   input=public, text=True, check=True, timeout=20)
 
 
 def setup_voice_ssh(host, identity, info):
@@ -165,9 +190,21 @@ def setup_voice_ssh(host, identity, info):
                         {'series': identity['series'], 'soc_index': '0'})
         info('✓ 已验证到运控板的免密连接。')
         return
+    key = managed_key(host)
+    info('正在配置运控板语音连接；如有提示，请输入运控板登录密码。密码不会保存。')
+    with ssh_session(host, '运控板', ['-i', str(key)] if key.exists() else []) as ssh:
+        remote_identity(ssh, host, {'series': identity['series'], 'soc_index': '0'})
+        authorize_key(ssh, host, public_key(key))
+    verify_key(host, key)
+    info('✓ 运控板语音连接已配置；日常启动无需输入密码。')
+
+
+def managed_key(host):
     ssh_directory = prepare_ssh_directory()
     legacy = ssh_directory / 'primebuddy'
     directory = legacy if legacy.exists() else ssh_directory / 'botbuddy'
+    if directory.is_symlink():
+        raise RuntimeError('专用 SSH 密钥目录不能是符号链接。')
     directory.mkdir(exist_ok=True, mode=0o700)
     directory.chmod(0o700)
     key = directory / ('id_ed25519_' + host.replace('@', '_'))
@@ -176,19 +213,68 @@ def setup_voice_ssh(host, identity, info):
         raise RuntimeError('专用 SSH 密钥路径不能是符号链接。')
     if public_path.exists() and not key.exists():
         raise RuntimeError('专用 SSH 私钥缺失，已保留原公钥；请检查 ' + str(directory) + ' 后重试。')
-    info('正在配置运控板语音连接；如有提示，请输入运控板登录密码。密码不会保存。')
-    with ssh_session(host, '运控板', ['-i', str(key)] if key.exists() else []) as ssh:
-        remote_identity(ssh, host, {'series': identity['series'], 'soc_index': '0'})
-        if not key.exists():
-            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'botbuddy',
-                            '-f', str(key)], check=True, timeout=15)
-        key.chmod(0o600)
-        public = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(key)],
-                                capture_output=True, text=True, check=True, timeout=15).stdout
-        authorize_key(ssh, host, public)
-    if not passwordless(host, ['-i', str(key), '-o', 'IdentitiesOnly=yes']):
-        raise RuntimeError('运控板专用密钥验证失败；已保留配置，运行 botbuddy onboard 可重试。')
+    return key
+
+
+def public_key(key):
+    if not key.exists():
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'botbuddy',
+                        '-f', str(key)], stdin=subprocess.DEVNULL, check=True, timeout=15)
+    key.chmod(0o600)
+    result = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(key)],
+                            capture_output=True, text=True, check=True, timeout=15)
+    return result.stdout.strip()
+
+
+def verify_key(host, key, options=()):
+    if not passwordless(host, ['-i', str(key), '-o', 'IdentitiesOnly=yes', *options]):
+        raise RuntimeError('跨板专用密钥验证失败，请检查 SSH 连接。')
     configure_host(host, key)
     if not passwordless(host):
-        raise RuntimeError('运控板 SSH 配置验证失败，请检查已有 SSH 设置后重试。')
-    info('✓ 运控板语音连接已配置；专用密钥由程序保存，日常启动无需输入密码。')
+        raise RuntimeError('跨板 SSH 配置验证失败，请检查已有 SSH 设置。')
+
+
+def brain_pair_key():
+    # 此入口只由运控板通过已认证的安装连接调用。
+    incoming = sys.stdin.read().strip()
+    if incoming:
+        add_peer_key(incoming, MOTION_HOST)
+    if passwordless(MOTION_HOST):
+        return ''
+    return public_key(managed_key(MOTION_HOST))
+
+
+def remote_pair_step(ssh, remote, step, public=''):
+    module = str(Path(remote) / 'src/botbuddy/integrations/primebot/ssh_setup.py')
+    command = shlex.join(['python3', module, step])
+    result = subprocess.run([*ssh, '-T', BRAIN_HOST, command], input=public, text=True,
+                            stdout=subprocess.PIPE, check=True, timeout=90)
+    return result.stdout.strip()
+
+
+def pair_boards(ssh, remote):
+    if pwd.getpwuid(os.getuid()).pw_name != 'run':
+        return
+    forward_key = None if passwordless(BRAIN_HOST) else managed_key(BRAIN_HOST)
+    reverse = remote_pair_step(ssh, remote, 'pair', public_key(forward_key) if forward_key else '')
+    if forward_key:
+        verify_key(BRAIN_HOST, forward_key)
+    if reverse:
+        add_peer_key(reverse, BRAIN_HOST)
+        remote_pair_step(ssh, remote, 'verify')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['authorize-voice']:
+        add_peer_key(sys.stdin.read(), None)
+        raise SystemExit(0)
+    identity = local_identity()
+    source = os.environ.get('SSH_CONNECTION', '').split()
+    if not identity or identity['soc_index'] != '1' or source[:1] != ['10.1.1.100']:
+        raise SystemExit('板间安装连接来源不匹配。')
+    if sys.argv[1:] == ['pair']:
+        print(brain_pair_key())
+    elif sys.argv[1:] == ['verify']:
+        verify_key(MOTION_HOST, managed_key(MOTION_HOST), ['-o', 'StrictHostKeyChecking=accept-new'])
+    else:
+        raise SystemExit(2)

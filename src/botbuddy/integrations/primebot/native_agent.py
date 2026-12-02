@@ -120,7 +120,6 @@ def confirmed_mode(runtime, expected):
         except (AudioError, subprocess.TimeoutExpired):
             if attempt == 2:
                 raise
-            time.sleep(5)
             continue
         if value != expected:
             raise AudioError('重启后未确认 ' + expected + '，模式读回不一致')
@@ -137,8 +136,7 @@ def restart_agent(runtime, backend):
     confirm_agent(runtime, False, backend)
     agent_rpc(runtime, 'start', backend)
     confirm_agent(runtime, True, backend)
-    # 进程 Running 早于服务发现稳定；后续模式读回另建 ROS 客户端。
-    time.sleep(20)
+    # 后续模式读回直接等待接口响应；无需在进程启动后固定暂停。
 
 
 def restore_agent(runtime, previous, backend):

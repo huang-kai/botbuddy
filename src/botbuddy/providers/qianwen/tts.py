@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 import wave
 
+from .protocols import speech_protocol, tts_request
 from botbuddy.core.timing import measure
 from botbuddy.providers.errors import TtsError, TtsNetworkError, is_network_error
 from botbuddy.voice.audio_format import MAX_BYTES, validate_wav
@@ -61,9 +62,16 @@ def synthesize_wav(text, config=None):
         config = load_model('tts')
     if config.get('role') != 'tts':
         raise TtsError('请提供选定 TTS 模型的配置。')
-    body = {'model': config['model'], 'input': {
-        'text': text, 'voice': config['voice'],
-        'format': 'wav', 'sample_rate': 24000, 'language_hints': ['zh']}}
+    if speech_protocol('tts', config['model']) == 'qwen-ws':
+        from . import realtime
+        try:
+            return normalize_wav(realtime.synthesize(config['api_host'], config['api_key'], config['model'],
+                                                     config['voice'], text))
+        except realtime.RealtimeNetworkError as error:
+            raise TtsNetworkError(str(error)) from None
+        except realtime.RealtimeError as error:
+            raise TtsError(str(error)) from None
+    _, body = tts_request(config['model'], config['voice'], text)
     request = urllib.request.Request(config['endpoint'], data=json.dumps(body).encode(), method='POST',
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + config['api_key']})
     opener = urllib.request.build_opener(NoRedirect)

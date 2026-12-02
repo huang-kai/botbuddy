@@ -9,7 +9,7 @@ import time
 import uuid
 import zipfile
 
-from botbuddy.integrations.primebot.ssh_setup import BRAIN_HOST, local_identity, remote_identity, ssh_session
+from botbuddy.integrations.primebot.ssh_setup import BRAIN_HOST, local_identity, pair_boards, remote_identity, ssh_session
 
 
 def brain_available():
@@ -64,6 +64,11 @@ def install_on_brain(identity, home, no_onboard):
         remote = result.stdout.decode().strip()
         if not Path(remote).is_absolute() or not remote.endswith('/' + name) or '\n' in remote:
             raise RuntimeError('大脑板返回的安装路径无效。')
+        if not no_onboard:
+            try:
+                pair_boards(ssh, remote)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                print('未能提前配好板间免密（' + type(error).__name__ + '），将继续安装，由向导配置语音连接。', flush=True)
         arguments = ['python3', remote + '/main.py', 'install']
         if home is not None:
             arguments += ['--home', str(home)]

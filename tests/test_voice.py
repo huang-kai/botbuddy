@@ -568,6 +568,20 @@ class DialogueTests(unittest.TestCase):
                 self.assertIn('接下来，你还想让我帮你做些什么呢？', spoken)
                 registry.load('diangetai')._verify.assert_called_once()
 
+    def test_handoff_reuses_host_cleanup_confirmation_without_second_status_process(self):
+        registry = VoiceRegistry()
+        registry.skills['diangetai']['actions']['play']['interaction'] = 'exclusive'
+        skill = registry.load('diangetai')
+        skill.take_cleanup_confirmation = Mock(return_value=True)
+        skill._verify = Mock()
+        proposal = {'reply': '', 'tasks': [{'id': 'game', 'skill': 'diangetai', 'action': 'play',
+                    'args': {'artist': '', 'song': '交互应用测试'}, 'after': []}]}
+        self.dialogue(['开始游戏', '退出语音助手'], [proposal], registry=registry,
+                      tool='diangetai', simulate=False,
+                      result={'status': 'success', 'message': '已结束。'})
+        skill.take_cleanup_confirmation.assert_called_once()
+        skill._verify.assert_not_called()
+
     def test_exclusive_application_keeps_host_muted_then_accepts_only_a_new_request(self):
         registry = VoiceRegistry()
         registry.skills['diangetai']['actions']['play']['interaction'] = 'exclusive'

@@ -239,9 +239,6 @@ class RobotAudio:
         return result
 
     def check(self):
-        deadline = time.monotonic() + 4
-        while time.monotonic() < deadline:
-            self.spin()
         from aimdk_msgs.srv import PlayMediaFile, StopTtsTraceId
         clients = [self.node.create_client(kind, '/aimdk_5Fmsgs/srv/' + kind.__name__)
                    for kind in (PlayMediaFile, StopTtsTraceId)]

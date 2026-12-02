@@ -142,7 +142,9 @@ def serve(registry, context, sdk_bridge='namespaced'):
                             if recover:
                                 skill._verify(context, recover=True)
                             else:
-                                skill._verify(context)
+                                confirmed = getattr(skill, 'take_cleanup_confirmation', None)
+                                if not callable(confirmed) or not confirmed():
+                                    skill._verify(context)
                         registry.check_resources(context, resources)
                     except CleanupUnconfirmed:
                         # 旧进程/设备未释放时保持宿主存活和语音暂停，不能把清理失败当作退出 Buddy。
@@ -165,10 +167,7 @@ def serve(registry, context, sdk_bridge='namespaced'):
                     if time.monotonic() > deadline:
                         raise RuntimeError('麦克风未就绪')
                 if bridge:
-                    # DDS 图异步发现；启动前留出发现窗口，运行中继续检查迟到节点。
-                    discover_until = time.monotonic() + 1
-                    while time.monotonic() < discover_until:
-                        checkpoint()
+                    # 冲突在启动、每次请求和运行中检查，无需固定暂停发现。
                     bridge.start()
                     logger.info('SDK_BRIDGE %s %s', bridge.topic, bridge.service_name)
                 try:
