@@ -14,6 +14,7 @@
 | 使用 | [配置说明](configuration.md) | 模型、环境变量、配置与日志路径 |
 | 使用 | [技能管理](skill-management.md) | 安装、替换、配置、启用、禁用、删除 |
 | 开发 | [技能运行协议](skill-protocol.md) | SKILL.md、CLI、task/exclusive、进程生命周期和资源 |
+| 开发 | [多语言语音开发](multilingual-voice.md) | 从原厂唤醒到 BotBuddy 播报，粤语、阿拉伯语和保加利亚语的模型、音色与接入方法 |
 | 开发 | [安装向导协议](installation-protocol.md) | botbuddy.version、configure、路径和退出码 |
 | 维护 | [升级与兼容](upgrades.md) | 独立升级、失败恢复、坏包与不兼容技能隔离 |
 | 维护 | [打包发布](packaging.md) | 组合包、独立包、随包清单、正式发行要求 |
