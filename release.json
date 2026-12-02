@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "1.3.0",
+  "version": "1.3.1",
   "bundled_skills": [
     "diangetai",
     "chengyu-chain"
@@ -9,12 +9,12 @@
     "chengyu-chain": {
       "min_version": "0.1.0",
       "max_version": "0.3.0",
-      "recommended_version": "0.2.1"
+      "recommended_version": "0.2.2"
     },
     "diangetai": {
       "min_version": "0.4.0",
       "max_version": "0.5.0",
-      "recommended_version": "0.4.2"
+      "recommended_version": "0.4.3"
     },
     "yeelight": {
       "min_version": "0.3.0",

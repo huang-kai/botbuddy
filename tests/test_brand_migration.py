@@ -55,7 +55,8 @@ class BrandMigrationTests(unittest.TestCase):
         result = subprocess.run([sys.executable, '-m', 'primebuddy', '--version'],
                                 env=dict(os.environ, PYTHONPATH=str(ROOT / 'src')), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('BotBuddy 1.3.0', result.stdout)
+        from botbuddy import __version__
+        self.assertIn('BotBuddy ' + __version__, result.stdout)
 
     def test_old_skill_metadata_and_both_environment_names(self):
         skill = self.root / 'hello'
@@ -99,7 +100,8 @@ class BrandMigrationTests(unittest.TestCase):
         for name in ('botbuddy', 'primebuddy'):
             result = subprocess.run([str(home / 'bin' / name), '--version'], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('BotBuddy 1.3.0', result.stdout)
+            from botbuddy import __version__
+            self.assertIn('BotBuddy ' + __version__, result.stdout)
         shell = (self.root / '.bashrc').read_text()
         self.assertIn('export KEEP=yes', shell)
         self.assertNotIn('PrimeBuddy PATH', shell)

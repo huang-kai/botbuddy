@@ -124,6 +124,13 @@ class SkillRuntime:
         self.skill = skill
         self.adapter = skill.get('adapter', {})
         self.descriptions = {}
+        self._cleanup_confirmation = False
+
+    def take_cleanup_confirmation(self):
+        # 仅供刚结束的独占任务交还宿主，不能作为后续任务的长期状态缓存。
+        confirmed = self._cleanup_confirmation
+        self._cleanup_confirmation = False
+        return confirmed
 
     def close(self):
         # 每次子进程执行自行清理，没有跨任务复用的业务 Python 客户端。
@@ -205,12 +212,19 @@ class SkillRuntime:
             if not isinstance(executions, list) or not process_cleanup_confirmed(_runtime(context), executions):
                 raise CleanupUnconfirmed('旧技能进程尚未确认退出，未解除隔离。')
         try:
-            if recover and self.adapter.get('recover'):
+            try:
+                state = self._query(self.adapter['status'], context, cleanup=True)
+            except SetupError:
+                if not recover:
+                    raise
+                state = {}
+            released = state.get('status') == 'success' and state.get('resources_released') is True
+            if not released and recover and self.adapter.get('recover'):
                 try:
                     self._query(self.adapter['recover'], context, cleanup=True)
                 except SetupError:
                     pass
-            state = self._query(self.adapter['status'], context, cleanup=True)
+                state = self._query(self.adapter['status'], context, cleanup=True)
             if state.get('status') != 'success' or state.get('resources_released') is not True:
                 raise SetupError('设备状态未确认。')
         except Exception:
@@ -219,6 +233,7 @@ class SkillRuntime:
         marker.unlink(missing_ok=True)
 
     def preflight(self, action, args, context):
+        self._cleanup_confirmation = False
         from botbuddy.core.engine import CleanupUnconfirmed
         if (self.skill['actions'][action].get('interaction') == 'exclusive'
                 and not all(self.adapter.get(key) for key in ('status', 'recover'))):
@@ -270,8 +285,11 @@ class SkillRuntime:
 
     def run(self, action, args, context):
         from botbuddy.core.engine import CleanupUnconfirmed
+        self._cleanup_confirmation = False
         try:
-            return self._run(action, args, context)
+            result = self._run(action, args, context)
+            self._cleanup_confirmation = not context.simulate and bool(self.adapter.get('status'))
+            return result
         except CleanupUnconfirmed:
             raise
         except BaseException:

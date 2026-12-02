@@ -17,7 +17,7 @@
 ├── src/botbuddy/           框架代码
 ├── cfg/
 │   ├── config.yaml          模型选择、运行目录和日志设置
-│   ├── providers.yaml       模型服务的 Host、Key 和候选模型
+│   ├── providers.yaml       模型服务的 Host、Key 和云端目录快照
 │   ├── skills.yaml          技能安装和启停记录
 │   ├── *.example.yaml       公开配置模板
 │   └── skills/<name>/       每个技能的业务配置
@@ -36,7 +36,7 @@
 | 想修改什么 | 文件 |
 | --- | --- |
 | 当前使用的模型、TTS 音色、日志设置 | `~/.botbuddy/cfg/config.yaml` |
-| 模型服务的 API Host、API Key、候选模型 | `~/.botbuddy/cfg/providers.yaml` |
+| 模型服务的 API Host、API Key、云端目录快照 | `~/.botbuddy/cfg/providers.yaml` |
 | 某个技能的业务设置 | `~/.botbuddy/cfg/skills/<name>/config.yaml`，也可运行 `skill configure` |
 
 模型使用 `provider:model` 表示，例如：
@@ -64,7 +64,9 @@ qianwen:
     tts: [qwen-audio-3.0-tts-plus]
 ```
 
-`models` 是安装向导的候选列表。增加新的 provider 还需要在 `providers/` 中实现调用适配；只填写一个新名字不会自动接入服务。
+`models` 是上次配置成功时查询到的云端目录快照（上例仅演示结构），用于运行时校验所选模型所属能力。安装向导不使用这份快照生成菜单：每次先选择 provider、填写 Host/Key，再查询最新目录生成 ASR、LLM、TTS 选项；没有固定候选或本地回退。公开 provider 模板只包含连接字段。增加新的 provider 还需要在 `providers/` 中实现目录查询和调用适配；云端出现新模型不代表当前调用协议已经适配。
+
+向导根据所选 TTS 的官方音色清单列出系统音色，保留带空格的完整 ID。系统音色来自阿里云公开文档。Qwen-Audio 和 CosyVoice 的“查看我的复刻 / 设计音色”使用当前业务空间的 Key，列出与该模型匹配且已就绪的账号音色。只有同模型的旧音色会预选。更换模型后重新选择，或手动填写已有音色 ID，再验证并保存。
 
 手工修改后，重新启动语音会话生效。`*.example.yaml` 是公开模板，日常使用修改实际配置文件即可。真实 API Key 和登录数据不要提交到代码仓库或放进发布包。
 

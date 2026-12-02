@@ -46,6 +46,28 @@ class TtsTests(unittest.TestCase):
         self.assertTrue(download.full_url.startswith('https://dashscope-result-bj.'))
         self.assertIsNone(download.get_header('Authorization'))
 
+    def test_31_plus_uses_versioned_voice_with_existing_30_default(self):
+        for options in (None, {'tts_voice': 'longanlingxin'}):
+            with self.subTest(options=options):
+                config = build_config('tts', 'qwen-audio-3.1-tts-plus', {
+                    'api_host': 'demo.cn-beijing.maas.aliyuncs.com', 'api_key': 'test-only'}, options)
+                opener = self.opener()
+                with patch('urllib.request.build_opener', return_value=opener):
+                    self.assertEqual(synthesize_wav('连接成功。', config), self.wav)
+                body = json.loads(opener.open.call_args_list[0].args[0].data)
+                self.assertEqual(body['model'], 'qwen-audio-3.1-tts-plus')
+                self.assertEqual(body['input']['voice'], 'longanlingxin_v3.1')
+
+    def test_switching_back_to_30_plus_restores_matching_system_voice(self):
+        config = build_config('tts', 'qwen-audio-3.0-tts-plus', {
+            'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only'}, {'tts_voice': 'longanlingxin_v3.1'})
+        self.assertEqual(config['voice'], 'longanlingxin')
+
+    def test_31_plus_preserves_explicit_custom_voice(self):
+        config = build_config('tts', 'qwen-audio-3.1-tts-plus', {
+            'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only'}, {'tts_voice': 'custom-voice'})
+        self.assertEqual(config['voice'], 'custom-voice')
+
     def test_asr_configuration_is_not_reused_for_tts(self):
         config = build_config('asr', 'qwen3-asr-flash', {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only'})
         with patch('urllib.request.build_opener') as opener, self.assertRaises(TtsError):

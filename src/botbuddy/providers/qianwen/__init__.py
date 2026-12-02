@@ -1,6 +1,14 @@
-"""千问连接配置；候选模型在 YAML 中，协议实现留在各能力模块。"""
+"""千问连接配置；候选模型从云端查询，协议实现留在各能力模块。"""
 import re
+from functools import lru_cache
+from .protocols import MULTIMODAL, SYNTHESIZER, speech_protocol
 from botbuddy.config.storage import SetupError
+
+
+@lru_cache(maxsize=1)
+def _legacy_voice():
+    from botbuddy.config.storage import application_directory, read_config
+    return read_config(application_directory() / 'cfg/config.example.yaml', private=False)['tts']['tts_voice']
 
 
 def build_config(role, model, settings, options=None):
@@ -8,7 +16,7 @@ def build_config(role, model, settings, options=None):
     key = settings.get('api_key', '')
     if not isinstance(host, str):
         raise SetupError('API Host 必须是域名文本。')
-    host = host.strip().removeprefix('https://').rstrip('/')
+    host = host.strip().lower().removeprefix('https://').rstrip('/')
     if host != 'dashscope.aliyuncs.com' and not re.fullmatch(r'[a-zA-Z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com', host):
         raise SetupError('千问支持北京地域：dashscope.aliyuncs.com 或业务空间域名；只填域名。')
     if not isinstance(key, str) or not key or any(c.isspace() for c in key):
@@ -16,8 +24,16 @@ def build_config(role, model, settings, options=None):
     endpoint = '/compatible-mode/v1/chat/completions'
     result = {'provider': 'qianwen', 'role': role, 'api_host': host, 'api_key': key, 'model': model}
     if role == 'tts':
-        endpoint = '/api/v1/services/audio/tts/SpeechSynthesizer'
-        voice = (options or {}).get('tts_voice', 'longanlingxin')
+        endpoint = MULTIMODAL if speech_protocol(role, model) == 'multimodal' else SYNTHESIZER
+        voice = (options or {}).get('tts_voice')
+        # 旧版无目录配置沿用随安装保存的默认值；新向导始终保存用户选择的完整 ID。
+        if 'models' not in settings:
+            if voice is None:
+                voice = _legacy_voice()
+            if model in ('qwen-audio-3.0-tts-plus', 'qwen-audio-3.1-tts-plus'):
+                original = _legacy_voice()
+                if voice in (original, original + '_v3.1'):
+                    voice = original + '_v3.1' if '-3.1-' in model else original
         if not isinstance(voice, str) or not voice.strip():
             raise SetupError('千问 TTS 音色不能为空。')
         result['voice'] = voice
@@ -26,8 +42,11 @@ def build_config(role, model, settings, options=None):
 
 
 def configure(ui, previous):
-    return {'api_host': ui.ask('千问北京地域 API Host', previous.get('api_host', 'dashscope.aliyuncs.com')),
-            'api_key': ui.ask('千问 API Key', previous.get('api_key', ''), secret=True)}
+    old_host = previous.get('api_host', 'dashscope.aliyuncs.com')
+    host = ui.ask('千问北京地域 API Host', old_host).strip().lower().removeprefix('https://').rstrip('/')
+    same_host = isinstance(old_host, str) and host == old_host.strip().lower().removeprefix('https://').rstrip('/')
+    key = ui.ask('千问 API Key', previous.get('api_key', '') if same_host else '', secret=True)
+    return {'api_host': host, 'api_key': key}
 
 
 def recognize(*args, **kwargs):
@@ -57,9 +76,26 @@ def chat(*args, **kwargs):
 
 def check_connection(role, config):
     if role == 'asr':
-        from .asr import SAMPLE
-        recognize(SAMPLE, config)
+        from pathlib import Path
+        sample = Path(__file__).resolve().parents[4] / 'resource/voice/connection-check.wav'
+        if not transcribe_wav(sample.read_bytes(), config):
+            from botbuddy.providers.errors import AsrError
+            raise AsrError('ASR 未返回示例语音的识别文字。')
     elif role == 'llm':
-        complete([{'role': 'user', 'content': '请返回 JSON 对象 {"ok": true}。'}], config)
+        tool = {'type': 'function', 'function': {'name': 'connection_check', 'description': '验证连接',
+                'parameters': {'type': 'object', 'properties': {}}}}
+        reply = chat([{'role': 'user', 'content': '请调用 connection_check 工具验证连接。'}], [tool], config)
+        if not any(call.get('function', {}).get('name') == 'connection_check' for call in reply.get('tool_calls', [])):
+            raise SetupError('LLM 没有返回工具调用，请选择支持工具调用的模型。')
     else:
         synthesize_wav('连接成功。', config)
+
+
+def list_models(settings):
+    from .catalog import list_models as call
+    return call(settings)
+
+
+def configure_voice(ui, model, current='', settings=None):
+    from .voices import configure_voice as call
+    return call(ui, model, current, settings)

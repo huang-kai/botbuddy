@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 import zipfile
 
 from botbuddy.cli import onboarding
@@ -105,11 +105,13 @@ class BoardTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0)
         with patch.object(board_install, 'ssh_session', return_value=nullcontext(['ssh', '-S', 'test-socket'])), \
                 patch.object(board_install, 'remote_identity') as identity, \
+                patch.object(board_install, 'pair_boards') as pair, \
                 patch.object(board_install.subprocess, 'run', side_effect=run), \
                 patch.object(board_install.sys.stdin, 'isatty', return_value=True), \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(board_install.install_on_brain({'series': 'Q1'}, Path('~/Buddy with space'), False), 0)
         self.assertEqual(identity.call_args.args[2], {'series': 'Q1', 'soc_index': '1'})
+        pair.assert_called_once()
         interactive = next(command for command in seen if '-tt' in command)
         script = shlex.split(interactive[-1])[-1]
         self.assertIn("'~/Buddy with space'", script)
@@ -243,6 +245,77 @@ class SSHSetupTests(unittest.TestCase):
         session.assert_not_called()
         config.assert_not_called()
 
+    @patch.object(ssh_setup.pwd, 'getpwuid', return_value=Mock(pw_name='run'))
+    def test_pairing_reuses_working_directions_without_generating_keys(self, _user):
+        with patch.object(ssh_setup, 'passwordless', return_value=True), \
+                patch.object(ssh_setup, 'remote_pair_step', return_value='') as reverse, \
+                patch.object(ssh_setup, 'managed_key') as key, \
+                patch.object(ssh_setup, 'add_peer_key') as add:
+            ssh_setup.pair_boards(['ssh'], '/stage')
+        reverse.assert_called_once_with(['ssh'], '/stage', 'pair', '')
+        key.assert_not_called()
+        add.assert_not_called()
+
+    @patch.object(ssh_setup.pwd, 'getpwuid', return_value=Mock(pw_name='run'))
+    def test_pairing_exchanges_only_public_keys_after_password_login(self, _user):
+        peer = 'ssh-ed25519 AAAApeer'
+        with patch.object(ssh_setup, 'passwordless', return_value=False), \
+                patch.object(ssh_setup, 'managed_key', return_value=Path('/private/key')), \
+                patch.object(ssh_setup, 'public_key', return_value='ssh-ed25519 AAAAlocal'), \
+                patch.object(ssh_setup, 'remote_pair_step', return_value=peer) as reverse, \
+                patch.object(ssh_setup, 'verify_key') as verify, \
+                patch.object(ssh_setup, 'add_peer_key') as add:
+            ssh_setup.pair_boards(['ssh'], '/stage')
+        self.assertEqual(reverse.call_args_list, [call(['ssh'], '/stage', 'pair', 'ssh-ed25519 AAAAlocal'),
+                                                 call(['ssh'], '/stage', 'verify')])
+        verify.assert_called_once_with(ssh_setup.BRAIN_HOST, Path('/private/key'))
+        add.assert_called_once_with(peer, ssh_setup.BRAIN_HOST)
+
+    def test_fresh_pair_reuses_both_keys_on_retry(self):
+        # 两个独立用户目录，真实生成密钥、设置文件权限并追加公钥。
+        with tempfile.TemporaryDirectory() as temp:
+            motion = Path(temp) / 'motion'
+            brain = Path(temp) / 'brain'
+            motion.mkdir()
+            brain.mkdir()
+            brain_ssh = brain / '.ssh'
+            brain_ssh.mkdir(mode=0o700)
+            original = '# existing authorization\n'
+            (brain_ssh / 'authorized_keys').write_text(original)
+            (brain_ssh / 'authorized_keys').chmod(0o444)
+
+            def can_connect(host, options=()):
+                source, target = (motion, brain) if host == ssh_setup.BRAIN_HOST else (brain, motion)
+                key = source / '.ssh/botbuddy' / ('id_ed25519_' + host.replace('@', '_'))
+                if not key.is_file():
+                    return False
+                if not options:
+                    config = source / '.ssh/config'
+                    if not config.is_file() or str(key) not in config.read_text():
+                        return False
+                authorized = target / '.ssh/authorized_keys'
+                return authorized.exists() and ssh_setup.public_key(key).split()[1] in authorized.read_text()
+
+            def on_brain(ssh, remote, step, public=''):
+                with patch.object(Path, 'home', return_value=brain), patch.object(sys, 'stdin', io.StringIO(public)):
+                    if step == 'pair':
+                        return ssh_setup.brain_pair_key()
+                    self.assertEqual(step, 'verify')
+                    ssh_setup.verify_key(ssh_setup.MOTION_HOST, ssh_setup.managed_key(ssh_setup.MOTION_HOST))
+                    return ''
+
+            with patch.object(Path, 'home', return_value=motion), \
+                    patch.object(ssh_setup.pwd, 'getpwuid', return_value=Mock(pw_name='run')), \
+                    patch.object(ssh_setup, 'passwordless', side_effect=can_connect), \
+                    patch.object(ssh_setup, 'remote_pair_step', side_effect=on_brain):
+                ssh_setup.pair_boards(['ssh'], '/stage')
+                paths = [p for board in (brain, motion) for p in (board / '.ssh').rglob('*') if p.is_file()]
+                first = {p: p.read_bytes() for p in paths}
+                ssh_setup.pair_boards(['ssh'], '/stage')
+                self.assertTrue(all(p.read_bytes() == contents for p, contents in first.items()))
+            self.assertTrue((brain_ssh / 'authorized_keys').read_text().startswith(original + 'from="10.1.1.100",restrict,pty '))
+            self.assertIn('from="10.1.1.101",restrict ', (motion / '.ssh/authorized_keys').read_text())
+
     def test_host_config_is_idempotent_preserves_user_settings_and_scopes_key(self):
         with tempfile.TemporaryDirectory(prefix='pb config ') as temp, patch.object(Path, 'home', return_value=Path(temp)):
             directory = Path(temp) / '.ssh'
@@ -273,8 +346,8 @@ class SSHSetupTests(unittest.TestCase):
             path.write_text(original)
             actual_run = subprocess.run
             def run(args, **kwargs):
-                code = shlex.split(args[-1])[-1]
-                return actual_run([sys.executable, '-c', code], env=dict(os.environ, HOME=temp), **kwargs)
+                command = shlex.split(args[-1])
+                return actual_run([sys.executable, *command[1:]], env=dict(os.environ, HOME=temp), **kwargs)
             with patch.object(ssh_setup.subprocess, 'run', side_effect=run):
                 for _ in range(2):
                     ssh_setup.authorize_key(['ssh'], ssh_setup.MOTION_HOST, 'ssh-ed25519 AAAATESTKEY test')

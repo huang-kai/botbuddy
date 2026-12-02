@@ -1,24 +1,30 @@
-"""先配置 provider，再选择模型；凭据和候选列表集中在 providers.yaml。"""
+"""先配置 provider，再查询云端目录选择模型；本地只保存选择与目录快照。"""
+import http.client
+import re
 import urllib.error
 
 from botbuddy.config.storage import SetupError, application_directory, config_path, load_app_config, read_config, write_config
 from botbuddy.providers import PROVIDERS, get_provider
+from botbuddy.providers.qianwen.protocols import MODEL_ID
+from botbuddy.providers.errors import AsrError, TtsError
 
 ROLES = ('asr', 'llm', 'tts')
 
 
+class ReselectTts(SetupError):
+    pass
+
+
 def provider_models(name, settings=None):
-    """公开模板提供默认候选，私有配置可按能力替换列表。"""
+    """读取上次查询的目录快照，仅用于运行时校验，不作为向导候选。"""
     get_provider(name)
-    defaults = read_config(application_directory() / 'cfg/providers.example.yaml', private=False).get(name, {})
     if settings is None:
         settings = read_config(config_path('providers.yaml')).get(name, {})
-    if not isinstance(defaults, dict) or not isinstance(settings, dict):
+    if not isinstance(settings, dict):
         raise SetupError('provider 配置须为键值对象：' + name)
-    models, overrides = defaults.get('models', {}), settings.get('models', {})
-    if not isinstance(models, dict) or not isinstance(overrides, dict):
+    models = settings.get('models', {})
+    if not isinstance(models, dict):
         raise SetupError('provider models 须按 asr、llm、tts 分组：' + name)
-    models = {**models, **overrides}
     for role, choices in models.items():
         if role not in ROLES or not isinstance(choices, list) or not choices or any(
                 not isinstance(model, str) or not model or model.strip() != model
@@ -33,9 +39,16 @@ def parse_model_reference(role, reference, providers=None):
     if not isinstance(reference, str) or reference.count(':') != 1:
         raise SetupError(role.upper() + ' 模型须使用 provider:model 格式。')
     provider, model = reference.split(':')
-    settings = None if providers is None else providers.get(provider, {})
-    if model not in provider_models(provider, settings).get(role, ()):
-        raise SetupError(role.upper() + ' 模型尚未接入：' + reference)
+    get_provider(provider)
+    if not re.fullmatch(MODEL_ID, model):
+        raise SetupError(role.upper() + ' 模型名称格式无效。')
+    settings = (read_config(config_path('providers.yaml')).get(provider, {})
+                if providers is None else providers.get(provider, {}))
+    # 兼容旧安装未保存目录的配置；新配置按上次查询到的能力目录校验。
+    if not isinstance(settings, dict):
+        raise SetupError('provider 配置须为键值对象：' + provider)
+    if 'models' in settings and model not in provider_models(provider, settings).get(role, ()):
+        raise SetupError(role.upper() + ' 模型不在已保存的云端目录中，请运行 botbuddy onboard 重新查询。')
     return provider, model
 
 
@@ -56,7 +69,7 @@ def migrate_model_config():
     settings = {key: old[key] for key in ('api_host', 'api_key') if key in old}
     adapter = get_provider(provider)
     # 校验旧 provider 的凭据，不覆盖已经存在的新模型选择。
-    adapter.build_config('asr', provider_models(provider, settings)['asr'][0], settings)
+    adapter.build_config('asr', model_options('asr', config)['model'].split(':', 1)[1], settings)
     if not config_file.exists():
         resolve_model('tts', config, {provider: settings})
     if not providers_file.exists():
@@ -104,9 +117,24 @@ def check_model(config, providers):
             result[role.upper()] = 'ok'
         except urllib.error.HTTPError as error:
             result[role.upper()] = f'HTTP {error.code}，请检查地域、权限或配额'
+        except (AsrError, TtsError, SetupError) as error:
+            # provider 已将云端正文转换成不含凭据的本地错误，保留具体失败原因。
+            result[role.upper()] = str(error)
         except Exception as error:
             result[role.upper()] = type(error).__name__ + '，请检查配置、网络、模型权限与配额'
     return result
+
+
+def discover_models(ui, provider, settings):
+    ui.info('正在查询当前可用的模型…')
+    try:
+        return get_provider(provider).list_models(settings)
+    except SetupError:
+        raise
+    except urllib.error.HTTPError as error:
+        raise SetupError(f'云端目录查询失败（HTTP {error.code}），请核对 Host、Key、业务空间与权限后重试。') from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise SetupError('云端目录查询失败，请核对网络和 Host 后重试；可使用控制台的北京业务空间域名。') from None
 
 
 def configure_model(ui):
@@ -114,27 +142,44 @@ def configure_model(ui):
     config = load_app_config()
     providers = read_config(config_path('providers.yaml'))
     defaults = read_config(application_directory() / 'cfg/providers.example.yaml', private=False)
-    catalogs = {name: provider_models(name, providers.get(name, {})) for name in PROVIDERS}
-    names = [name for name, models in catalogs.items() if all(models.get(role) for role in ROLES)]
-    if not names:
-        raise SetupError('没有同时配置 ASR、LLM、TTS 模型的 provider，请检查 providers.yaml。')
+    names = list(PROVIDERS)
     while True:
         current_provider = model_options('asr', config).get('model', '').split(':', 1)[0]
         selected = ui.choose('模型 provider', names, default=names.index(current_provider) if current_provider in names else 0)
         provider = names[selected]
         previous = {**defaults.get(provider, {}), **providers.get(provider, {})}
-        providers[provider] = {**previous, **get_provider(provider).configure(ui, previous), 'models': catalogs[provider]}
+        providers[provider] = {**previous, **get_provider(provider).configure(ui, previous)}
         try:
-            # Host/Key 格式先校验，再进入三个模型的选择；这里不调用云端。
-            get_provider(provider).build_config('asr', catalogs[provider]['asr'][0], providers[provider])
+            # 云端查询前校验 Host/Key；失败或任一能力为空均不进入模型菜单。
+            get_provider(provider).build_config('llm', '', providers[provider])
+            cloud = discover_models(ui, provider, providers[provider])
+            missing = [role.upper() for role in ROLES if not cloud.get(role)]
+            if missing:
+                raise SetupError('云端未返回 ' + '、'.join(missing) + ' 模型，请检查 Host、Key 和地域后重试。')
+            providers[provider]['models'] = cloud
+            provider_models(provider, providers[provider])
             for role in ROLES:
-                models = catalogs[provider][role]
+                models = cloud[role]
                 current = model_options(role, config).get('model', '')
                 references = [provider + ':' + model for model in models]
-                selected = ui.choose(role.upper() + ' 模型', models, default=references.index(current) if current in references else 0)
-                config[role]['model'] = references[selected]
+                while True:
+                    selected = ui.choose(role.upper() + ' 模型', models,
+                                         default=references.index(current) if current in references else 0)
+                    if role == 'tts':
+                        previous_voice = config[role].get('tts_voice', '') if current == references[selected] else ''
+                        try:
+                            voice = get_provider(provider).configure_voice(ui, models[selected], previous_voice,
+                                                                          providers[provider])
+                        except ReselectTts:
+                            continue
+                        config[role]['tts_voice'] = voice
+                    config[role]['model'] = references[selected]
+                    break
             for role in ROLES:
-                resolve_model(role, config, providers)
+                resolved = resolve_model(role, config, providers)
+                if role == 'tts' and 'voice' in resolved:
+                    config[role]['tts_voice'] = resolved['voice']
+                    ui.info('TTS 音色：' + resolved['voice'])
         except SetupError as error:
             ui.info(str(error))
             continue

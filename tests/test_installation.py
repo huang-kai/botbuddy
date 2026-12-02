@@ -331,9 +331,8 @@ class InstallationTests(unittest.TestCase):
 class ModelTests(unittest.TestCase):
     def test_provider_host_validation_and_role_specific_configurations(self):
         from botbuddy.providers.qianwen import build_config
-        from botbuddy.config.models import provider_models
         settings = {'api_host': 'https://demo.cn-beijing.maas.aliyuncs.com/', 'api_key': 'test-key'}
-        models = provider_models('qianwen', settings)
+        models = {'asr': ['fixture-asr'], 'llm': ['fixture-chat'], 'tts': ['fixture-voice']}
         for role in ('asr', 'llm', 'tts'):
             config = build_config(role, models[role][0], settings)
             self.assertEqual(config['role'], role)
@@ -351,7 +350,8 @@ class ModelTests(unittest.TestCase):
         from botbuddy.config.models import check_model
         from botbuddy.config.storage import load_app_config
         with patch('botbuddy.providers.qianwen.asr.recognize', side_effect=RuntimeError('secret')), \
-                patch('botbuddy.providers.qianwen.llm.complete') as llm, patch('botbuddy.providers.qianwen.tts.synthesize_wav') as tts:
+                patch('botbuddy.providers.qianwen.llm.chat', return_value={
+                    'tool_calls': [{'function': {'name': 'connection_check'}}]}) as llm, patch('botbuddy.providers.qianwen.tts.synthesize_wav') as tts:
             result = check_model(load_app_config(), {'qianwen': {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only'}})
         self.assertIn('RuntimeError', result['ASR'])
         self.assertNotIn('secret', str(result))
@@ -758,6 +758,16 @@ print('BUNDLE_UPGRADE_OK')
 
 
 class OnboardingTests(unittest.TestCase):
+    def setUp(self):
+        query = patch('botbuddy.providers.qianwen.list_models', return_value={
+            'asr': ['qwen3-asr-flash', 'qwen-audio-3.1-asr-flash'],
+            'llm': ['qwen-plus'], 'tts': ['qwen-audio-3.0-tts-plus']})
+        query.start()
+        self.addCleanup(query.stop)
+        voices = patch('botbuddy.providers.qianwen.voices.list_voices', return_value={'longanlingxin': '龙安灵心'})
+        voices.start()
+        self.addCleanup(voices.stop)
+
     def test_model_retry_preserves_secret_without_displaying_it(self):
         from unittest.mock import Mock
         from botbuddy.config.models import configure_model

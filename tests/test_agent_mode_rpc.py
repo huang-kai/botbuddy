@@ -18,9 +18,9 @@ def response(mode='only_voice', *, code=0, status=1):
 
 
 class AgentModeRpcTests(unittest.TestCase):
-    def run_rpc(self, *, write=True, set_result=None, get_result=None, unavailable=None, preflight_result=None):
+    def run_rpc(self, *, write=True, set_result=None, get_result=None, unavailable=None, preflight_result=None, first_read_timeout=False):
         requests = []
-        self.settled = False
+        self.elapsed = 0.0
         get_calls = 0
         self.requests = requests
         def request():
@@ -32,20 +32,26 @@ class AgentModeRpcTests(unittest.TestCase):
         def create_client(service, _):
             def call(value):
                 nonlocal get_calls
-                self.assertTrue(self.settled, "request sent before discovery settled")
                 requests.append((service.__name__, value))
                 reply = replies[service.__name__]
                 if service.__name__ == 'GetAgentPropertiesRequest':
                     get_calls += 1
-                    if write and get_calls == 1:
+                    if write and not any(name == 'SetAgentPropertiesRequest' for name, _ in requests):
                         reply = response('normal') if preflight_result is None else preflight_result
+                if first_read_timeout and service.__name__ == 'GetAgentPropertiesRequest' and get_calls == 1:
+                    reply = 'timeout'
                 return NS(done=lambda: reply != 'timeout', result=lambda: reply)
             return NS(wait_for_service=lambda **_: service.__name__ != unavailable,
-                      call_async=call)
+                      call_async=call, remove_pending_request=Mock())
         node = Mock()
         node.create_client.side_effect = create_client
         node.get_clock.return_value.now.return_value.to_msg.return_value = object()
         ros = Mock(create_node=Mock(return_value=node))
+        ros.spin_once.side_effect = AssertionError('ready service must not incur a fixed discovery wait')
+        def spin_until(node, future, timeout_sec):
+            if not future.done():
+                self.elapsed += timeout_sec
+        ros.spin_until_future_complete.side_effect = spin_until
         property_id = lambda **kwargs: NS(**kwargs)
         property_id.AGENT_PROPERTY_RUN_MODE = 2
         modules = {'rclpy': ros, 'aimdk_msgs': NS(),
@@ -54,7 +60,7 @@ class AgentModeRpcTests(unittest.TestCase):
                    'aimdk_msgs.srv': NS(**services)}
         output = io.StringIO()
         with patch.dict('sys.modules', modules), patch('sys.argv', ['rpc'] + (['only_voice'] if write else [])), \
-                patch.object(rpc, 'settle_discovery', side_effect=lambda *_: setattr(self, 'settled', True)), \
+                patch.object(rpc.time, 'monotonic', side_effect=lambda: self.elapsed), \
                 contextlib.redirect_stdout(output):
             try:
                 rpc.main()
@@ -83,7 +89,8 @@ class AgentModeRpcTests(unittest.TestCase):
     def test_unconfirmed_readback_is_not_success(self):
         with self.assertRaisesRegex(rpc.ModeRpcError, 'GetAgentPropertiesRequest: response_timeout'):
             self.run_rpc(set_result='timeout', get_result='timeout')
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(sum(name == 'SetAgentPropertiesRequest' for name, _ in self.requests), 1)
+        self.assertLessEqual(self.elapsed, 30)
 
     def test_explicit_write_rejection_is_not_reconciled(self):
         with self.assertRaisesRegex(rpc.ModeRpcError, 'write_rejected'):
@@ -93,7 +100,8 @@ class AgentModeRpcTests(unittest.TestCase):
     def test_failed_read_handshake_never_changes_mode(self):
         with self.assertRaisesRegex(rpc.ModeRpcError, 'response_timeout'):
             self.run_rpc(preflight_result='timeout')
-        self.assertEqual([name for name, _ in self.requests], ['GetAgentPropertiesRequest'])
+        self.assertTrue(all(name == 'GetAgentPropertiesRequest' for name, _ in self.requests))
+        self.assertEqual(self.elapsed, 15)
 
     def test_service_unavailable_does_not_write(self):
         with self.assertRaisesRegex(rpc.ModeRpcError, 'service_unavailable'):
@@ -104,6 +112,17 @@ class AgentModeRpcTests(unittest.TestCase):
         for value in (response('unknown'), NS(header=response().header, contents=NS(properties=[]))):
             with self.subTest(value=value), self.assertRaisesRegex(rpc.ModeRpcError, 'invalid_mode'):
                 self.run_rpc(get_result=value)
+
+    def test_ready_service_returns_without_fixed_wait(self):
+        self.run_rpc(write=False)
+        self.assertEqual(self.elapsed, 0)
+
+    def test_initial_discovery_packet_loss_retries_only_read(self):
+        self.run_rpc(first_read_timeout=True)
+        self.assertEqual(self.elapsed, 1)
+        self.assertEqual([name for name, _ in self.requests],
+                         ['GetAgentPropertiesRequest', 'GetAgentPropertiesRequest',
+                          'SetAgentPropertiesRequest', 'GetAgentPropertiesRequest'])
 
     def test_read_only_never_writes(self):
         self.assertEqual(self.run_rpc(write=False, get_result=response('normal'))['mode'], 'normal')

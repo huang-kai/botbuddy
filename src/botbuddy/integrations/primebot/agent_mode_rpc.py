@@ -4,16 +4,6 @@ import json
 import sys
 import time
 
-DISCOVERY_SETTLE_SECONDS = 5.0
-
-
-def settle_discovery(node, ros):
-    # 服务出现在图中不代表 FastDDS 请求通道已完成发现；先 spin，再进行只读握手。
-    deadline = time.monotonic() + DISCOVERY_SETTLE_SECONDS
-    while time.monotonic() < deadline:
-        ros.spin_once(node, timeout_sec=min(.1, max(0, deadline - time.monotonic())))
-
-
 class ModeRpcError(RuntimeError):
     def __init__(self, service, reason):
         self.service, self.reason = service, reason
@@ -42,15 +32,21 @@ def main():
         for service, client in clients.items():
             if not client.wait_for_service(timeout_sec=20):
                 raise ModeRpcError(service.__name__, 'service_unavailable')
-        settle_discovery(node, rclpy)
-
         def call(service, request):
             client = clients[service]
-            request.header.header.stamp = node.get_clock().now().to_msg()
-            future = client.call_async(request)
-            rclpy.spin_until_future_complete(node, future, timeout_sec=15)
-            if not future.done():
-                raise ModeRpcError(service.__name__, 'response_timeout')
+            deadline = time.monotonic() + 15
+            while True:
+                request.header.header.stamp = node.get_clock().now().to_msg()
+                future = client.call_async(request)
+                # 发现期间首个只读请求可能丢失；成功即继续，写请求始终只发一次。
+                remaining = max(0, deadline - time.monotonic())
+                timeout = min(1, remaining) if service is GetAgentPropertiesRequest else remaining
+                rclpy.spin_until_future_complete(node, future, timeout_sec=timeout)
+                if future.done():
+                    break
+                client.remove_pending_request(future)
+                if service is not GetAgentPropertiesRequest or time.monotonic() >= deadline:
+                    raise ModeRpcError(service.__name__, 'response_timeout')
             response = future.result()
             if response is None:
                 raise ModeRpcError(service.__name__, 'empty_response')

@@ -219,7 +219,7 @@ class UpdateIntegrationTests(unittest.TestCase):
         from botbuddy.tools.update import installed_version
         self.assertEqual(installed_version(self.home), __version__)
         index = read_config(self.home / 'cfg/skills.yaml')
-        self.assertEqual(index['diangetai']['version'], '0.4.2')
+        self.assertEqual(index['diangetai']['version'], self.manifest['skills']['diangetai']['recommended_version'])
         self.assertEqual(index['yeelight']['version'], '0.3.2')
         self.assertTrue(index['diangetai']['enabled'])
         self.assertFalse(index['yeelight']['enabled'])
@@ -251,12 +251,14 @@ class UpdateIntegrationTests(unittest.TestCase):
         from botbuddy.tools import update
         skill = self.home / 'skills/diangetai'
         (skill / 'cfg/pkg.yaml').write_text('version: 0.4.0\n')
-        self.manifest['skills']['diangetai']['recommended_version'] = '0.4.1'
+        rule = self.manifest['skills']['diangetai']
+        recommended = rule['recommended_version']
+        rule['recommended_version'] = '0.4.1'
         # This skill should never be downloaded, even when recommendation changed.
         before = {str(p.relative_to(skill)): p.read_bytes() for p in skill.rglob('*') if p.is_file()}
         self.assertNotIn('diangetai', [item['name'] for item in update.skill_updates(self.home, self.manifest)])
         # Restore valid published manifest for the framework/embedded-manifest comparison.
-        self.manifest['skills']['diangetai']['recommended_version'] = '0.4.2'
+        rule['recommended_version'] = recommended
         with patch.object(update, 'download_artifact', side_effect=self.download), \
                 patch('botbuddy.skills.manager.run_setup') as configure:
             update.run_update()

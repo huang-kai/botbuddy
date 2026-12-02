@@ -17,6 +17,25 @@ from botbuddy.integrations.primebot.native_voice import NativeVoiceInput
 from botbuddy.providers.errors import TtsNetworkError
 
 
+class AgentStartupTimingTests(unittest.TestCase):
+    def test_ready_audio_services_do_not_require_discovery_sleep(self):
+        from botbuddy.integrations.primebot.robot_audio import RobotAudio
+        robot = RobotAudio.__new__(RobotAudio)
+        robot.node, robot.spin, robot.runtime = Mock(), Mock(), Path('/tmp')
+        services = NS(PlayMediaFile=type('PlayMediaFile', (), {}), StopTtsTraceId=type('StopTtsTraceId', (), {}))
+        robot.node.create_client.return_value.wait_for_service.return_value = True
+        with patch.dict(sys.modules, {'aimdk_msgs.srv': services}), \
+                patch('botbuddy.integrations.primebot.robot_audio.soc0_connected', return_value=True):
+            self.assertTrue(all(robot.check().values()))
+        robot.spin.assert_not_called()
+
+    def test_restart_returns_as_soon_as_process_is_running(self):
+        with patch.object(agent, 'agent_rpc'), patch.object(agent, 'confirm_agent'), \
+                patch.object(agent.time, 'sleep') as sleep:
+            agent.restart_agent(Path('/tmp'), 'http')
+        sleep.assert_not_called()
+
+
 class AgentRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
