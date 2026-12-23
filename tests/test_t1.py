@@ -201,7 +201,7 @@ class AgentRecoveryTests(unittest.TestCase):
         self.assertFalse(self.record.exists())
 
 
-SDK = Path(__file__).resolve().parents[2] / 'sdk_t1-v1.0.0.0/aimdk_msgs'
+SDK_ROOT = Path(__file__).resolve().parents[3] / 'sdk'
 
 
 def message_class(name, definitions, cache):
@@ -217,7 +217,9 @@ def message_class(name, definitions, cache):
             key, value = field.split('=', 1)
             constants[key.strip()] = int(value.strip(), 0)
             continue
-        if kind == 'string':
+        if kind.endswith('[]'):
+            factory = list
+        elif kind == 'string':
             factory = str
         elif kind == 'bool':
             factory = bool
@@ -238,11 +240,14 @@ def message_class(name, definitions, cache):
     return result
 
 
-@unittest.skipUnless(SDK.is_dir(), '需要工作区附带的 SDK 定义，测试不依赖 ROS 安装')
 class BridgeTests(unittest.TestCase):
+    sdk = SDK_ROOT / 'qyro-t1-sdk/aimdk_msgs'
+
     def setUp(self):
-        definitions = {p.stem: p.read_text() for p in SDK.rglob('*.msg')}
-        request, response = (SDK / 'interaction/srv/PlayTts.srv').read_text().split('\n---\n')
+        if not self.sdk.is_dir():
+            self.skipTest('需要工作区附带的 SDK 定义，测试不依赖 ROS 安装')
+        definitions = {p.stem: p.read_text() for p in self.sdk.rglob('*.msg')}
+        request, response = (self.sdk / 'interaction/srv/PlayTts.srv').read_text().split('\n---\n')
         definitions.update(Request=request, Response=response)
         cache = {}
         self.asr = message_class('AsrResult', definitions, cache)
@@ -400,3 +405,7 @@ class BridgeTests(unittest.TestCase):
         self.bridge.close()
         self.node.destroy_publisher.assert_called_once_with(publisher)
         self.node.destroy_service.assert_not_called()
+
+
+class Q1BridgeTests(BridgeTests):
+    sdk = SDK_ROOT / 'qyro-q1-sdk/aimdk_msgs'
