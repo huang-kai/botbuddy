@@ -1,42 +1,50 @@
 # botboddy 多语言支持
 
-展厅里有人用普通话问“今天星期几”，下一位用粤语问“听日呢”。如果机器人需要全程说粤语，启动时指定一次 `--lang yue` 即可。输入交给模型自行理解，回复按同一方言生成和合成。原厂唤醒词不随这个选项变化。
+展厅里有人用普通话问“今天星期几”，下一位用粤语问“听日呢”。希望两次都用粤语回答时，启动时选择 `--lang yue`。模型优先按粤语听录音，允许普通话和外语专名混说，回复固定用粤语。原厂唤醒词保持不变。
 
-## 试一次粤语
+## 怎样选择
 
-已配置北京地域百炼连接的机器人，在实际安装 BotBuddy 的板上执行以下命令。请先确认[全局门控条件](voice-cutoff.md)。
+`botbuddy onboard` 的“交互语言”步骤会显示语言名称和代码。首次默认普通话。已有百炼连接时可以跳过模型配置，单独修改语言，无需重填密钥。向导保存到 `~/.botbuddy/cfg/config.yaml` 的 `voice.dialect`，旧配置继续可用。选择范围见[语言和方言表](voice-cutoff.md)。
 
-```bash
-botbuddy start --lang yue
-```
+| 目标 | 命令 |
+| --- | --- |
+| 保存粤语，以后直接启动 | `botbuddy onboard --lang yue` |
+| 使用已保存的语言，未设置时为普通话 | `botbuddy start` |
+| 仅本次用普通话 | `botbuddy start --lang zh` |
+| 仅本次用阿拉伯语 | `botbuddy start --lang ar` |
+| 仅本次用保加利亚语 | `botbuddy start --lang bg` |
 
-先说原厂唤醒词，再用普通话提问。听完回复后，用粤语追问。连续 30 秒没有有效语音，必须再说唤醒词。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63`。
+在实际安装 BotBuddy 的板上运行。启动前核对[全局门控条件](voice-cutoff.md)。每次只开一个会话，先说原厂唤醒词。连续 30 秒没有有效语音后，下一句要先唤醒。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63` 并核对恢复结果。
 
-默认普通话。要让下次启动仍使用粤语，运行 `botbuddy onboard --lang yue` 并完成模型服务配置，或在 [cfg/config.yaml 的 voice 节](configuration.md)写入 `dialect: yue`。单次需要普通话时执行 `botbuddy start --lang zh`。
-
-## 一句录音怎样变成粤语回答
+## 一句录音怎样变成回答
 
 ```mermaid
 flowchart LR
     V[原厂 VAD] --> W[16 kHz WAV]
-    W --> M[Omni 听取整句]
-    M -->|需要工具| S[技能调用和校验]
-    S -->|真实结果| M
-    M --> Y[粤语口语回复]
-    Y --> T[TTS · zh-yue]
+    W --> M[Omni 按首选语言理解]
+    M -->|回复| T[指定语言的 TTS]
+    M -->|动作| S[技能参数校验与执行]
+    S -->|执行结果| M
+    S -->|外语模式下的提示或确认| L[纯文本翻译]
+    L --> T
     T --> P[原厂媒体播放]
 ```
 
-- **输入。** [Qwen-Omni 文档](https://help.aliyun.com/zh/model-studio/qwen-omni)列出 `qwen3.8-omni-flash` 的 39 种输入方言，包括粤语。BotBuddy 将整句以 `input_audio` 发给模型，无需额外 ASR，也不把 `--lang` 传成输入语种限制。
-- **回复。** [规划器](../src/botbuddy/core/planner.py)在系统提示中指定口语方言，保留技能标识、参数、设备名和歌曲名。模型仍需读取技能说明，调用原有工具。听不清时应澄清。语音确认需要明确说“确认”或“取消”。
-- **发音。** [合成配置](../src/botbuddy/providers/qianwen/__init__.py)选用 `qwen-audio-3.1-tts-flash` 和 `longanlingxin_v3.1`。粤语合成传 `language_hints: ["zh-yue"]`，普通话省略方言提示。实际可用范围取决于[对应型号的音色表](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list)。[可选方言列表](voice-cutoff.md)只列当前已接入的输出项。
+**听录音。** [Qwen-Omni 文档](https://help.aliyun.com/zh/model-studio/qwen-omni)列出了 `qwen3.8-omni-flash` 的输入范围。BotBuddy 以 `input_audio` 直接提交一整句 WAV。语言提示写进系统指令，不会先生成转写稿，也不按语言代码过滤录音。
 
-固定方言适用于宿主的在线播报。技能返回的原文和专名保留，方言口语的自然度需要试听。独立技能自己播放的录音、歌曲、原厂声音和随包普通话断网提示不会自动转换。
+**选技能。** [规划器](../src/botbuddy/core/planner.py)先读取技能说明，再按动作定义填写参数。设备名称应来自技能上下文。模型只能向宿主提交计划，参数校验、确认和执行仍由原框架负责。语音中没有可交给技能的逐字原话，要求核对原话的技能可能会多问一次。
 
-## 二开时怎样核对
+**确认与取消。** 有待确认任务时，只用本次新录音判断会话控制。明确确认才能继续，否定和取消会放弃计划。确认工具只接受固定的内部值，各种语言的说法由模型映射。举例来说，保加利亚语可以说“Потвърждавам”或“Отказ”。说了新请求时，按普通语音重新规划，不继承确认权。
 
-1. 用 `PYTHONPATH=src:tests python3 -m unittest test_omni test_tts test_voice_cutoff` 检查 WAV 封装、工具调用、语种提示和缓存隔离。测试使用模拟响应，不会调用百炼。
-2. 真机上先比较普通话和粤语两次启动的 `VOICE_OMNI` 日志，再用同一段问题验证回复语言。检查 `VOICE_PROCESSING`、`TTS` 和技能真实反馈。模型对口音的理解、设备名准确度和实际发音要分别验收。
-3. 增加方言时，先核对输入模型与目标音色各自支持的范围，再更新 `DIALECTS`、提示文案和请求测试。能理解某种方言，仍需核实该音色能否按指定方言合成。
+**播报。** 模型直接用选定语言回答。[合成配置](../src/botbuddy/providers/qianwen/__init__.py)使用 `qwen-audio-3.1-tts-flash`。普通话省略语言提示，粤语用 `zh-yue`。阿拉伯语和保加利亚语分别使用 Naseem、Zora 专用音色。选项取决于[音色表](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list)。
+
+外语模式的常用提示使用[预置文案](../src/botbuddy/voice/prompts.py)。技能动态产生的描述、确认问题和执行结果在播报前交给 Omni 翻译。这个请求仅包含文字，不携带录音或工具，会增加延迟和费用。原始参数及执行结果保持不变。独立技能自己播放的内容、SDK 客户端传入的文本、歌曲、原厂声音和随包普通话断网音频不自动翻译。
+
+## 怎样核对
+
+- [三语实测](voice-eval.md)分开统计意图、动作、参数、否定和会话控制。媒体名、设备名和否定词要逐条检查。
+- `PYTHONPATH=src:tests python3 -m unittest test_cli test_omni test_tts test_voice_cutoff` 使用模拟响应检查向导、语音请求和缓存隔离，不调用百炼。
+- 真机上核对 `VOICE_OMNI` 日志、唤醒、30 秒静默、实际目标和发音。合成录音的结果无法覆盖距离、噪声、原厂 VAD 截断或地区口音。
+- 增加语言时先核对 Omni 输入范围和 TTS 音色，再更新 `LANGUAGES`、必要的专用音色、会话控制说法、提示文案与请求测试。
 
 [音频流程](audio-flow.md) · [返回文档导航](README.md) · [返回项目首页](../README.md)

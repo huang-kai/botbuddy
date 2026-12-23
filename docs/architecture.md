@@ -1,6 +1,6 @@
 # 工作原理
 
-T1 与 Q1 都用原厂唤醒词开窗，按语句直传 WAV。语音会话默认使用普通话。`--lang` 只决定回答使用的方言。技能目录、参数校验、确认与执行仍由原有框架负责。
+T1 与 Q1 都用原厂唤醒词开窗，按语句直传 WAV。语音会话默认使用普通话。`--lang` 给模型输入语言提示，允许混说，同时固定回复语言。技能目录、参数校验、确认与执行仍由原有框架负责。
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ Buddy 管理技能发现、进程、资源和会话交接；技能管理自己�
 
 协议版本与业务版本分离：顶层 `version: 0.1.0` 是技能发行版本，嵌套的 `botbuddy.version: 1` 是宿主接口契约。兼容的平台升级保留技能原版本；真正改变接口时通过新协议和迁移方案处理。
 
-现有成语接龙尚未适配门控。详见[语音门控与方言](voice-cutoff.md)、[音频流程](audio-flow.md)、[技能运行协议](skill-protocol.md)、[安装向导协议](installation-protocol.md)、[升级与不兼容处理](upgrades.md)。
+现有成语接龙尚未适配门控。详见[语音门控与语言选择](voice-cutoff.md)、[音频流程](audio-flow.md)、[技能运行协议](skill-protocol.md)、[安装向导协议](installation-protocol.md)、[升级与不兼容处理](upgrades.md)。
 
 
 [返回文档导航](README.md) · [返回项目首页](../README.md)

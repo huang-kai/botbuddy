@@ -20,12 +20,12 @@ BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Bu
 **先检查[机载接口和门控规则](docs/voice-cutoff.md)。** 门控设置会覆盖全局规则。退出时请求恢复原厂全开并清空规则。设备上若已有自定义规则，请先保留原始配置。
 
 ```bash
-botbuddy onboard             # 首次配置百炼连接和技能
+botbuddy onboard             # 首次配置百炼连接、交互语言和技能
 botbuddy start               # 默认普通话
 botbuddy start --lang yue    # 退出上一场会话后，临时改用粤语
 ```
 
-`--lang` 只指定输出方言。要长期使用粤语，可执行 `botbuddy onboard --lang yue` 并保存模型服务配置，或设置 `voice.dialect: yue`。设备缺少门控接口时，启动会报错并停止。详见[方言范围与技能兼容性](docs/voice-cutoff.md)。
+`--lang` 提示模型优先按所选语言听录音，允许混说，回复固定使用所选语言。粤语用 `yue`，阿拉伯语用 `ar`，保加利亚语用 `bg`。`start` 只改本次会话。要保存粤语，运行 `botbuddy onboard --lang yue`，已有连接可跳过模型配置。设备缺少门控接口时会停止启动。详见[语言选择与技能兼容性](docs/voice-cutoff.md)和[三种语言的实测记录](docs/voice-eval.md)。
 
 ## 快速部署
 
@@ -97,7 +97,7 @@ botbuddy update                     # 更新平台，保留兼容的技能版本
 | 想了解什么 | 阅读文档 |
 | --- | --- |
 | 平台架构、职责边界、设计原因 | [架构设计](docs/architecture.md) |
-| 语音门控、WAV 直传、固定方言与验收 | [原厂门控与百炼](docs/voice-cutoff.md) |
+| 语音门控、WAV 直传、交互语言与验收 | [原厂门控与百炼](docs/voice-cutoff.md) |
 | 唤醒、30 秒计时、播报和独占技能交接 | [音频流程与设计原因](docs/audio-flow.md) |
 | 代码如何组织、各目录做什么 | [项目结构](docs/project-structure.md) |
 | 板型、安装位置、SSH、启动和退出 | [安装部署](docs/installation.md) |

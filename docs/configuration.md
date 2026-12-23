@@ -35,22 +35,22 @@
 
 | 想修改什么 | 文件 |
 | --- | --- |
-| 输出方言、语音缓存、文本模型、日志设置 | `~/.botbuddy/cfg/config.yaml` |
+| 交互语言、语音缓存、文本模型、日志设置 | `~/.botbuddy/cfg/config.yaml` |
 | 模型服务的 API Host、API Key、云端目录快照 | `~/.botbuddy/cfg/providers.yaml` |
 | 某个技能的业务设置 | `~/.botbuddy/cfg/skills/<name>/config.yaml`，也可运行 `skill configure` |
 
-## 门控和方言
+## 门控和交互语言
 
-语音门控默认开启，默认使用普通话。要固定粤语，运行 `botbuddy onboard --lang yue` 并完成模型服务配置，或在已有 `cfg/config.yaml` 的 `voice` 节增加一行。保留同级其他字段，避免重复写两个 `voice`。
+语音门控默认开启，默认使用普通话。要固定粤语，运行 `botbuddy onboard --lang yue`（已有凭据可跳过模型配置），或在已有 `cfg/config.yaml` 的 `voice` 节增加一行。保留同级其他字段，避免重复写两个 `voice`。
 
 ```yaml
 voice:
   dialect: yue
 ```
 
-`botbuddy start --lang zh` 只覆盖本次输出，输入可使用多种方言。可选值见[门控说明](voice-cutoff.md)。门控会话固定使用 `qwen3.8-omni-flash` 和 `qwen-audio-3.1-tts-flash`，只读 `providers.yaml` 中 `qianwen` 的 `api_host` 与 `api_key`。不要求填写 ASR，也不使用旧模型目录快照。向导保存前校验连接参数格式，不调用云端。`botbuddy simulate --text` 仍使用原来的文本模型。
+`botbuddy start --lang zh` 临时改用普通话。输入仍允许混说，模型优先按普通话理解，回复固定用普通话。可选值见[门控说明](voice-cutoff.md)。门控会话固定使用 `qwen3.8-omni-flash` 和 `qwen-audio-3.1-tts-flash`，只读 `providers.yaml` 中 `qianwen` 的 `api_host` 与 `api_key`。不要求填写 ASR，也不使用旧模型目录快照。向导保存前校验连接参数格式，不调用云端。`botbuddy simulate --text` 仍使用原来的文本模型。
 
-`--lang` 优先级高于 `voice.dialect`。配置中不写 `dialect` 时使用 `zh`。空值或不支持的方言会阻止启动。
+`--lang` 优先级高于 `voice.dialect`。配置中不写 `dialect` 时使用 `zh`。空值或不支持的语言值会阻止启动。
 
 ## 百炼连接示例
 
