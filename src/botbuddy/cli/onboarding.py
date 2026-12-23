@@ -61,15 +61,20 @@ def configure_robot(ui):
                          + '。已保留安装文件，运行 botbuddy onboard 可继续配置。') from None
 
 
-def onboard(ui, *, dialect='zh'):
+def onboard(ui, *, dialect='zh', choose_language=True):
     from botbuddy import __version__
-    ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 技能配置')
+    ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 交互语言 → 技能配置')
     ui.info('方向键移动，空格多选，回车确认；Ctrl+C 可取消并保留已完成步骤。')
     configure_robot(ui)
-    ui.header('1 / 2 · 模型服务')
-    if ui.confirm('配置模型服务？', default=True):
+    ui.header('1 / 3 · 模型服务')
+    connection = ui.confirm('配置模型服务？', default=True)
+    if connection:
         configure_voice_models(ui, dialect)
-    ui.header('2 / 2 · 安装与配置技能', '技能自行提供配置步骤，使用相同的交互界面')
+    ui.header('2 / 3 · 交互语言')
+    if not choose_language or connection or ui.confirm('修改交互语言？', default=False):
+        from botbuddy.config.models import configure_language
+        configure_language(ui, dialect, choose_language)
+    ui.header('3 / 3 · 安装与配置技能', '技能自行提供配置步骤，使用相同的交互界面')
     index = load_skill_records()
     actual = discover_skill_records()
     blocked = {name for name, record in actual.items() if record.get('error')}

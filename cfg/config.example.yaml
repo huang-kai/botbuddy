@@ -13,6 +13,6 @@ logging:
   max_bytes: 10485760
   backup_count: 5
 voice:
-  # 默认普通话。运行 botbuddy start --lang yue 可临时切换粤语。
+  # 首选输入语言和固定回复语言，默认普通话。start --lang yue 仅本次改用粤语。
   dialect: zh
   speech_cache_entries: 128

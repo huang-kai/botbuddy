@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from botbuddy.voice.audio_format import MAX_BYTES, validate_wav
+from botbuddy.voice.prompts import PROMPTS
 from botbuddy.providers import synthesize_wav
 from botbuddy.core.timing import measure
 from botbuddy.config.storage import application_directory, load_app_config
@@ -33,7 +34,7 @@ NETWORK_ERROR_PROMPT = '网络连接出现了问题，请重新连接网络。'
 
 
 def prompts_for(dialect):
-    return CANTONESE_PROMPTS if dialect == 'yue' else COMMON_PROMPTS
+    return CANTONESE_PROMPTS if dialect == 'yue' else PROMPTS.get(dialect, COMMON_PROMPTS)
 
 
 class SpeechCache:

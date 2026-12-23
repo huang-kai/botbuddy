@@ -10,7 +10,7 @@ from botbuddy import __version__
 from botbuddy.core.engine import Context, execute
 from botbuddy.skills.registry import Registry
 from botbuddy.config.storage import SetupError, load_app_config, skill_config
-from botbuddy.providers.qianwen import DIALECTS
+from botbuddy.providers.qianwen import LANGUAGES
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +21,7 @@ def dispatch_command(argv=None):
     parser.add_argument('--version', action='version', version='BotBuddy ' + __version__)
     commands = parser.add_subparsers(dest='command', metavar='命令')
     setup = commands.add_parser('onboard', help='配置机器人连接、模型服务和随包技能')
-    setup.add_argument('--lang', choices=DIALECTS, help='保存固定输出方言，默认普通话')
+    setup.add_argument('--lang', choices=LANGUAGES, help='保存首选输入语言和固定回复语言，默认普通话')
     update = commands.add_parser('update', help='检查并升级官方框架及已安装技能，保留配置和登录数据')
     update_mode = update.add_mutually_exclusive_group()
     update_mode.add_argument('--check', action='store_true', help='只检查版本和兼容性，不更改安装')
@@ -29,8 +29,8 @@ def dispatch_command(argv=None):
     update.add_argument('--version', help='目标正式版本，例如 1.1.0；默认官方最新正式 Release')
     start = commands.add_parser('start', help='启动平台，自动识别 T1/Q1 语音入口',
         description='T1/Q1 默认使用原厂语音门控，WAV 直传百炼，默认普通话。覆盖全局规则，退出时请求全开和空规则。')
-    start.add_argument('--lang', choices=DIALECTS, help='固定输出方言，覆盖本次 voice.dialect。' +
-                       '、'.join(code + ' ' + name for code, (name, _) in DIALECTS.items()))
+    start.add_argument('--lang', choices=LANGUAGES, help='指定本次输入语言提示和固定回复语言，允许混说。' +
+                       '、'.join(code + ' ' + name for code, (name, _) in LANGUAGES.items()))
     start.add_argument('--sdk-bridge', choices=('botbuddy', 'namespaced', 'native', 'off'), default='namespaced',
         help='提供 TTS 服务。botbuddy 使用 /botbuddy，namespaced 保留 /primebuddy（默认），'
              'native 使用原厂名称，冲突则退出。off 关闭桥接')
@@ -76,12 +76,12 @@ def dispatch_command(argv=None):
         if not isinstance(voice, dict):
             raise SetupError('voice 须为键值对象。')
         dialect = getattr(args, 'lang', None) or voice.get('dialect', 'zh')
-        if not isinstance(dialect, str) or dialect not in DIALECTS:
-            raise SetupError('不支持的 voice.dialect，可选 ' + '、'.join(DIALECTS))
+        if not isinstance(dialect, str) or dialect not in LANGUAGES:
+            raise SetupError('不支持的 voice.dialect，可选 ' + '、'.join(LANGUAGES))
     if args.command == 'onboard':
         from botbuddy.cli.onboarding import onboard
         from botbuddy.cli.wizard import Wizard
-        onboard(Wizard(), dialect=dialect)
+        onboard(Wizard(), dialect=dialect, choose_language=args.lang is None)
         return
     if args.command == 'skill':
         manage_skill(args)
@@ -104,7 +104,7 @@ def dispatch_command(argv=None):
     context = Context(skill_configs=configs, simulate=args.command == 'simulate')
     if args.command == 'start':
         from botbuddy.voice.session import serve
-        logger.info('T1/Q1 门控，WAV 直传，固定输出%s。将覆盖全局规则，退出时请求全链路和空规则。', DIALECTS[dialect][0])
+        logger.info('T1/Q1 门控，WAV 直传，首选输入及固定回复语言为%s。将覆盖全局规则，退出时请求全链路和空规则。', LANGUAGES[dialect][0])
         try:
             serve(registry, context, sdk_bridge=args.sdk_bridge, dialect=dialect)
         finally:

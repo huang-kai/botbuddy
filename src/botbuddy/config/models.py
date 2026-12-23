@@ -147,17 +147,28 @@ def discover_models(ui, provider, settings):
 
 def configure_voice_models(ui, dialect):
     from botbuddy.providers.qianwen import configure, voice_models
-    config, providers = config_path('config.yaml'), config_path('providers.yaml')
-    app, services = read_config(config), read_config(providers)
+    providers = config_path('providers.yaml')
+    services = read_config(providers)
     settings = services.setdefault('qianwen', {})
     if not isinstance(settings, dict):
         raise SetupError('千问配置须为键值对象。')
     settings.update(configure(ui, settings))
     llm, tts = voice_models(settings, dialect)
-    app.setdefault('voice', {})['dialect'] = dialect
     write_config(providers, services)
+    ui.info(f"已保存 {llm['model']} 和 {tts['model']} 的连接配置。未调用云端验证。")
+
+
+def configure_language(ui, dialect, choose_language):
+    from botbuddy.providers.qianwen import LANGUAGES
+    if choose_language:
+        codes = list(LANGUAGES)
+        labels = [f'{LANGUAGES[code][0]} ({code})' for code in codes]
+        dialect = codes[ui.choose('首选输入语言和固定回复语言', labels, default=codes.index(dialect))]
+    config = config_path('config.yaml')
+    app = read_config(config)
+    app.setdefault('voice', {})['dialect'] = dialect
     write_config(config, app)
-    ui.info(f"已保存 {llm['model']} 和 {tts['model']} 的连接配置，固定输出{llm['dialect']}。未调用云端验证。")
+    ui.info(f'已选择{LANGUAGES[dialect][0]}。允许混合语言输入，回复固定使用所选语言。')
 
 
 def configure_model(ui):

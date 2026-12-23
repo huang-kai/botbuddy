@@ -24,6 +24,24 @@ def tts_fixture():
 
 
 class TtsTests(unittest.TestCase):
+    def test_foreign_languages_select_fixed_prompts_voice_and_hint(self):
+        from botbuddy.providers.qianwen import LANGUAGES, voice_models
+        from botbuddy.voice.speech_cache import COMMON_PROMPTS, prompts_for
+        settings = {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture'}
+        for code in set(LANGUAGES) - {'zh', 'yue', 'sh', 'ne', 'cq', 'sx', 'yn', 'nb', 'gs'}:
+            prompts = prompts_for(code)
+            self.assertEqual(prompts.keys(), COMMON_PROMPTS.keys())
+            self.assertTrue(all(text and len(text) <= 90 and text != COMMON_PROMPTS[k] for k, text in prompts.items()))
+        for lang, suffix, hint in [('bg', 'zora_bg', 'other'), ('ar', 'naseem_ar', 'ar'), ('en', 'David_v3.1', None)]:
+            llm, tts = voice_models(settings, lang)
+            self.assertEqual(llm['language'], lang)
+            opener = self.opener()
+            with patch('urllib.request.build_opener', return_value=opener):
+                synthesize_wav(prompts_for(lang)['next'], tts)
+            body = json.loads(opener.open.call_args_list[0].args[0].data)['input']
+            self.assertTrue(body['voice'].endswith(suffix))
+            self.assertEqual(body.get('language_hints'), [hint] if hint else None)
+
     def setUp(self):
         self.config = build_config('tts', 'qwen-audio-3.0-tts-plus', {'api_host': 'demo.cn-beijing.maas.aliyuncs.com', 'api_key': 'test-only'})
         self.wav, self.result = tts_fixture()

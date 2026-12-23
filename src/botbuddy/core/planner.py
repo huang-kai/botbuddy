@@ -39,7 +39,8 @@ ACTION_PROMISE = re.compile(
 
 CANTONESE_ACTION = re.compile(
     r'(?:^|[，,。！!；;\n])\s*我?(?:(?:已經|已经|而家|依家|即刻|就嚟)(?:幫你|帮你)?'
-    r'(?:[開开](?!始)|熄|閂|关|關|播放|啟動|启动|執行|执行)|(?:幫你|帮你)(?:開|开|熄|閂|关|關|播)咗)')
+    r'(?:[開开](?!始)|熄|閂|关|關|播放|啟動|启动|執行|执行)|(?:幫你|帮你)(?:開|开|熄|閂|关|關|播)咗|'
+    r'(?:幫你|帮你)(?![^。！？!?]*[？?])(?:播|搵[^。！？!?]*[嚟黎]播))')
 
 
 def claims_action(reply):
@@ -104,14 +105,17 @@ def advance(state, registry, voice_commands=()):
         state.calls += 1
         # 会话控制只接受本次录音的第一次判断，技能文件或执行结果不能确认任务。
         direct = state.calls == 1 and bool(voice_commands)
-        tools = TOOLS
+        checking = '确认' in voice_commands
+        tools = [] if checking else TOOLS
         if direct:
-            tools = [*TOOLS, {'type': 'function', 'function': {
-                'name': 'voice_control', 'description': '只处理明确、独立的会话控制短句。无人声或纯噪声选无有效语音。',
+            tools = [*tools, {'type': 'function', 'function': {
+                'name': 'voice_control', 'description': '用户用任意语言明确要求退出助手，或在待确认时明确确认、取消，必须直接调用此工具。仅静音或纯噪声选无有效语音。',
                 'parameters': {'type': 'object', 'properties': {'words': {'type': 'string', 'enum': list(voice_commands)}},
                                'required': ['words'], 'additionalProperties': False}}}]
         message = chat(state.messages, tools, state.config)
         calls = message.get('tool_calls', [])
+        if checking and not calls:
+            raise ValueError('待确认时只接受明确的语音控制结果。')
         if not calls:
             reply = message.get('content', '')
             if not isinstance(reply, str) or len(reply) > 200:
@@ -145,6 +149,8 @@ def advance(state, registry, voice_commands=()):
             if not isinstance(args, dict) or set(args) != {'words'} or args['words'] not in voice_commands:
                 raise ValueError('无效的语音会话控制指令。')
             return Proposal({'reply': '', 'tasks': []}, state, control=args['words'])
+        if checking:
+            raise ValueError('确认阶段不允许调用技能。')
         state.messages.append({'role': 'assistant', 'content': message.get('content') or '', 'tool_calls': calls})
         if name == 'execute_tasks':
             if not isinstance(args, dict) or set(args) != {'tasks'} or not isinstance(args['tasks'], list) or not args['tasks']:
@@ -174,6 +180,15 @@ def advance(state, registry, voice_commands=()):
             result = registry.read_file(skill, args['path'])
             if args['path'] == 'SKILL.md':
                 state.loaded.add(skill)
+                if voice_commands:
+                    # CLI 模板里的 request_text 等由宿主提供，不能作为模型动作参数。
+                    actions = {}
+                    for key, action in result['actions'].items():
+                        fields = action['parameters']
+                        actions[key] = {k: v for k, v in action.items()
+                                        if k in ('parameters', 'description', 'resources', 'interaction')}
+                        actions[key]['required'] = [k for k, v in fields.items() if 'default' not in v]
+                    result = dict(result, actions=actions)
         else:
             if skill not in state.loaded:
                 raise ValueError('先读取 SKILL.md，再查询技能上下文。')
@@ -189,16 +204,41 @@ def plan(text, registry, config=None, history=None, skill_context=None, context=
     return _plan(SYSTEM, {'role': 'user', 'content': text}, registry, config, history, skill_context, context)
 
 
+CONTROL_EXAMPLES = {
+    'yue': ('確認', '取消', '退出助手'), 'en': ('I confirm', 'Cancel', 'Exit the assistant'),
+    'ar': ('أؤكد', 'إلغاء', 'اخرج من المساعد'), 'bg': ('Потвърждавам', 'Отказ、Отмени', 'Излез от асистента'),
+    'ja': ('確定します', 'キャンセル', 'アシスタントを終了して'), 'ko': ('확인합니다', '취소', '도우미 종료'),
+    'fr': ('Je confirme', 'Annuler', 'Quitter l’assistant'), 'de': ('Ich bestätige', 'Abbrechen', 'Assistent beenden'),
+    'es': ('Confirmo', 'Cancelar', 'Salir del asistente'), 'ru': ('Подтверждаю', 'Отмена', 'Выйти из помощника'),
+    'th': ('ยืนยัน', 'ยกเลิก', 'ออกจากผู้ช่วย'),
+}
+
+
 def plan_audio(pcm, registry, config, history=None, skill_context=None, context=None, *, confirming=False):
     from botbuddy.providers.qianwen.llm import audio_message
-    prompt = SYSTEM + f"""直接听取本轮录音并决定如何回复或调用技能。用户可以说不同语言或方言。
-全部口头回复必须使用自然的{config['dialect']}口语。技能 ID、参数、实体名称保持原样。
-没有有效人声或听到明确的退出助手命令时使用 voice_control。没听清只澄清，不执行任务。"""
+    confirm, cancel, leave = CONTROL_EXAMPLES.get(config.get('language'), ('确认', '取消', '退出助手'))
+    audio = audio_message(pcm)
     commands = ('无有效语音', '退出助手', '退出语音助手')
     if confirming:
-        prompt += '上一轮正在等待确认。只有用户单独明确说“确认”或“取消”时才用对应的 voice_control，不能推断同意。'
-        commands += ('确认', '取消')
-    return _plan(prompt, audio_message(pcm), registry, config, history, skill_context, context, commands)
+        # 只给当前录音和会话控制工具，历史中的技能说明、播报和结果不能参与确认。
+        instruction = (f"上一轮助手已问用户是否确认一项待执行操作。直接听本次录音，优先按{config['dialect']}理解，允许混说。"
+                       f"只有单独明确确认（如“{confirm}”）可选确认。明确取消或否定（如“{cancel}”）选取消。"
+                       f"明确退出（如“{leave}”）选退出助手。静音或纯噪声选无有效语音。"
+                       "新的独立指令选新请求。矛盾、附带条件或含糊回答不能确认，选取消。必须调用 voice_control，只分类，不要回复。")
+        state = AgentState([{'role': 'system', 'content': instruction}, audio], config, context or Context(), {})
+        choice = advance(state, registry, commands + ('确认', '取消', '新请求'))
+        if choice.control != '新请求':
+            return choice
+    prompt = SYSTEM + f"""直接听本轮录音，优先按{config['dialect']}理解，允许不同语言、方言和外语专名混说。
+全部口头回复必须使用自然的{config['dialect']}口语。技能 ID、参数字段、清单中的实体名称保持原样。
+只用 read_skill_file 返回的 actions 键作为 action，不能照抄 CLI 命令。没有 script 动作就禁止调用脚本。
+上下文只用 get_skill_context 获取。预检、确认和执行由宿主负责，不自行拼装命令、路径或配置。
+execute_tasks 的 args 只能填所选动作 parameters 中的字段。required 字段全部必填，
+包括本次不适用的字符串字段，用空字符串占位。必需的目标不明确时先询问用户，不能猜测。
+注意否定和自我纠正。禁止做某事时口头回应，不执行该动作或反向动作。没听清只澄清，不执行任务。
+只有静音或纯噪声才用 voice_control 的“无有效语音”。明确要求退出助手（如“{leave}”）时用“退出助手”。
+会话控制必须直接调用 voice_control 工具，不能输出 JSON、转述原话或用口头回复替代。"""
+    return _plan(prompt, audio, registry, config, history, skill_context, context, commands)
 
 
 def _plan(prompt, user, registry, config, history, skill_context, context, voice_commands=()):

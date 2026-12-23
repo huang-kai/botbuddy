@@ -64,6 +64,7 @@ class CliTests(unittest.TestCase):
         from botbuddy.config.storage import config_path, read_config
         ui = Mock()
         ui.confirm.return_value = True
+        ui.choose.side_effect = lambda label, choices, default: default
         ui.ask.side_effect = ['dashscope.aliyuncs.com', 'test-only']
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
                 patch('botbuddy.cli.wizard.Wizard', return_value=ui), \
@@ -71,6 +72,34 @@ class CliTests(unittest.TestCase):
                 patch('urllib.request.build_opener') as cloud:
             run(['onboard'])
             self.assertEqual(read_config(config_path('config.yaml'))['voice']['dialect'], 'zh')
+            self.assertIn('普通话', ui.choose.call_args.args[1][0])
+            cloud.assert_not_called()
+
+    def test_onboard_select_language_without_reentering_key_then_override_once(self):
+        from botbuddy.config.storage import config_path, read_config, write_config
+        ui = Mock()
+        ui.confirm.side_effect = [False, True]
+        def select(label, choices, default):
+            self.assertIn('粤语', choices[default])
+            return next(i for i, choice in enumerate(choices) if '保加利亚语' in choice)
+        ui.choose.side_effect = select
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
+                patch('botbuddy.cli.wizard.Wizard', return_value=ui), \
+                patch('botbuddy.cli.onboarding.bundled_skills', return_value={}), \
+                patch('botbuddy.cli.commands.Registry', return_value=Mock(skills={})), \
+                patch('botbuddy.voice.session.serve') as serve, patch('urllib.request.build_opener') as cloud:
+            config, providers = config_path('config.yaml'), config_path('providers.yaml')
+            write_config(config, {'voice': {'dialect': 'yue', 'speech_cache_entries': 12}})
+            write_config(providers, {'qianwen': {'api_key': 'fixture', 'api_host': 'dashscope.aliyuncs.com'}})
+            before = providers.read_bytes()
+            run(['onboard'])
+            run(['start'])
+            self.assertEqual(serve.call_args.kwargs['dialect'], 'bg')
+            run(['start', '--lang', 'ar'])
+            self.assertEqual(serve.call_args.kwargs['dialect'], 'ar')
+            self.assertEqual(read_config(config)['voice'], {'dialect': 'bg', 'speech_cache_entries': 12})
+            self.assertEqual(providers.read_bytes(), before)
+            ui.ask.assert_not_called()
             cloud.assert_not_called()
 
     def test_start_uses_configured_dialect_and_one_time_override_without_asr(self):

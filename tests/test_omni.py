@@ -11,12 +11,90 @@ from botbuddy.providers.qianwen.llm import audio_message, chat
 
 
 class OmniTests(unittest.TestCase):
+    def test_plain_reply_omits_tools_and_json_mode(self):
+        config = build_config('llm', 'qwen3.8-omni-flash',
+                              {'api_key': 'fixture', 'api_host': 'dashscope.aliyuncs.com'})
+        with patch('urllib.request.build_opener') as opener:
+            http = opener.return_value.open
+            http.return_value = io.BytesIO(b'{"choices":[{"finish_reason":"stop","message":{"content":"OK"}}]}')
+            self.assertEqual(chat([{'role': 'user', 'content': 'test'}], [], config)['content'], 'OK')
+        body = json.loads(http.call_args.args[0].data)
+        self.assertTrue({'response_format', 'tools', 'parallel_tool_calls'}.isdisjoint(body))
+
+    def test_audio_exposes_required_arguments_without_host_command_templates(self):
+        from botbuddy.core.planner import plan_audio
+        from test_voice import VoiceRegistry
+        registry = VoiceRegistry()
+        action = registry.skills['yeelight']['actions']['set_power']
+        action['confirmation'] = ['preview', '{request_text}']
+        call = {'type': 'function', 'id': 'read', 'function': {'name': 'read_skill_file',
+                'arguments': json.dumps(dict(skill='yeelight', path='SKILL.md'))}}
+        with patch('botbuddy.core.planner.chat', side_effect=[{'tool_calls': [call]}, {'content': '?'}]) as chat:
+            plan_audio(b'ab' * 4000, registry, {'dialect': '粤语'})
+        result = json.loads(chat.call_args.args[0][-1]['content'])['actions']['set_power']
+        self.assertNotIn('confirmation', result)
+        self.assertEqual(result['required'], ['power', 'scope', 'room', 'device'])
+        self.assertIn('confirmation', action)
+
+    def test_lang_guides_audio_without_transcription_or_changing_control_protocol(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from botbuddy.core.planner import plan_audio
+        from botbuddy.providers.qianwen import voice_models
+        from botbuddy.skills.registry import Registry
+        with TemporaryDirectory() as root, patch('urllib.request.build_opener') as opener:
+            registry = Registry(Path(root))
+            self.addCleanup(registry.close)
+            http = opener.return_value.open
+            for lang, name, confirm in [('yue', '粤语', '確認'), ('ar', '阿拉伯语', 'أؤكد'),
+                                         ('bg', '保加利亚语', 'Потвърждавам')]:
+                config, _ = voice_models({'api_key': 'fixture', 'api_host': 'dashscope.aliyuncs.com'}, lang)
+                http.return_value = io.BytesIO(b'{"choices":[{"finish_reason":"stop","message":{"content":"?"}}]}')
+                plan_audio(b'ab' * 4000, registry, config)
+                body = json.loads(http.call_args.args[0].data)
+                system, audio = body['messages']
+                self.assertIn('优先按' + name, system['content'])
+                self.assertIn('混说', system['content'])
+                self.assertIn('否定', system['content'])
+                self.assertIn('自然的' + name, system['content'])
+                self.assertIn('actions', system['content'])
+                self.assertIn('必填', system['content'])
+                self.assertEqual(audio['content'][0]['type'], 'input_audio')
+                words = body['tools'][-1]['function']['parameters']['properties']['words']['enum']
+                self.assertNotIn('确认', words)
+                http.return_value = io.BytesIO(b'{"choices":[{"finish_reason":"stop","message":{"content":"OK"}}]}')
+                with self.assertRaises(ValueError):
+                    plan_audio(b'ab' * 4000, registry, config, confirming=True)
+                pending = json.loads(http.call_args.args[0].data)
+                self.assertEqual([t['function']['name'] for t in pending['tools']], ['voice_control'])
+                self.assertIn(confirm, pending['messages'][0]['content'])
+                self.assertNotIn('可发现技能', pending['messages'][0]['content'])
+            self.assertEqual(http.call_count, 6)
+
     def test_cantonese_action_promises_still_require_a_real_tool(self):
         from botbuddy.core.planner import claims_action
-        for text in ('我已經幫你開咗燈。', '已經播放緊喇。', '我而家幫你閂燈。', '我帮你熄咗盏灯。'):
+        for text in ('我已經幫你開咗燈。', '已經播放緊喇。', '我而家幫你閂燈。', '我帮你熄咗盏灯。',
+                     '我幫你搵 Adele 嘅歌嚟播。', '我幫你播首歌。'):
             self.assertTrue(claims_action(text), text)
         for text in ('你想開邊盞燈？', '我可以幫你熄燈。', '要唔要我依家幫你開燈？', '已经开始介绍。'):
             self.assertFalse(claims_action(text), text)
+
+    def test_new_request_during_confirmation_cannot_approve_the_old_plan(self):
+        from botbuddy.core.planner import plan_audio
+        from test_voice import VoiceRegistry
+        call = {'type': 'function', 'id': 'ctl', 'function': {'name': 'voice_control',
+                'arguments': json.dumps({'words': '新请求'})}}
+        with patch('botbuddy.core.planner.chat', side_effect=[{'tool_calls': [call]}, {'content': '好'}]) as chat:
+            proposal = plan_audio(b'ab' * 4000, VoiceRegistry(), {'dialect': '普通话'}, confirming=True)
+        self.assertFalse(proposal.control)
+        self.assertFalse(proposal['tasks'])
+        first, second = chat.call_args_list
+        self.assertEqual(first.args[0][-1], second.args[0][-1])
+        self.assertNotIn('确认', second.args[1][-1]['function']['parameters']['properties']['words']['enum'])
+        call['function']['name'] = 'read_skill_file'
+        with patch('botbuddy.core.planner.chat', return_value={'tool_calls': [call]}):
+            with self.assertRaisesRegex(ValueError, '确认阶段'):
+                plan_audio(b'ab' * 4000, VoiceRegistry(), {'dialect': '普通话'}, confirming=True)
 
     def test_single_chat_request_carries_pcm16_wav_and_function_tools(self):
         config = build_config('llm', 'qwen3.8-omni-flash',

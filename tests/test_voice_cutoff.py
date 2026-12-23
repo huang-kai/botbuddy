@@ -419,6 +419,32 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(json.loads(second.data)['input']['language_hints'], ['zh-yue'])
         self.assertIsNone(download.get_header('Authorization'))
 
+    def test_foreign_confirmation_is_translated_without_audio_tools_or_execution(self):
+        from test_tts import tts_fixture
+        from test_voice import VoiceRegistry
+        registry = VoiceRegistry()
+        light = registry.load('yeelight')
+        light.confirmation.side_effect = lambda *args: '打开餐桌灯'
+        def tool(identifier, name, args):
+            call = {'type': 'function', 'id': identifier, 'function': {'name': name, 'arguments': json.dumps(args)}}
+            return {'choices': [{'finish_reason': 'tool_calls', 'message': {'tool_calls': [call]}}]}
+        task = dict(id='light', skill='yeelight', action='set_power', after=[],
+                    args=dict(power=True, scope='device', room='', device='餐桌灯'))
+        wav, result = tts_fixture()
+        text = 'Да включа ли лампата 餐桌灯? Кажете „Потвърждавам“ или „Отказ“.'
+        played, requests = self.dialogue(['kw1', 1, 3], [
+            tool('read', 'read_skill_file', dict(skill='yeelight', path='SKILL.md')),
+            tool('run', 'execute_tasks', {'tasks': [task]}),
+            {'choices': [{'finish_reason': 'stop', 'message': {'content': text}}]}, result, wav,
+        ], registry, dialect='bg')
+        self.assertEqual(played, [wav])
+        body = json.loads(requests[2].data)
+        self.assertNotIn('tools', body)
+        self.assertIn('保加利亚语', body['messages'][0]['content'])
+        self.assertIn('餐桌灯', body['messages'][1]['content'])
+        self.assertEqual(json.loads(requests[3].data)['input']['text'], text)
+        light.run.assert_not_called()
+
     def test_confirmation_expires_with_wake_and_never_uses_skill_arguments_as_user_words(self):
         from test_tts import tts_fixture
         from test_voice import VoiceRegistry

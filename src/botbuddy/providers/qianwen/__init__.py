@@ -4,11 +4,20 @@ from functools import lru_cache
 from .protocols import MULTIMODAL, SYNTHESIZER, speech_protocol
 from botbuddy.config.storage import SetupError
 
-# 仅列出 longanlingxin_v3.1 在 3.1 Flash 下明确支持的方言。普通话无需提示。
-DIALECTS = {
+# 对应 3.1 Flash 的音色表。普通话和英语省略提示，保加利亚语使用专用音色。
+LANGUAGES = {
     'zh': ('普通话', None), 'yue': ('粤语', 'zh-yue'), 'sh': ('上海话', 'zh-sh'),
     'ne': ('东北话', 'zh-ne'), 'cq': ('重庆话', 'zh-cq'), 'sx': ('陕西话', 'zh-sx'),
     'yn': ('云南话', 'zh-yn'), 'nb': ('宁波话', 'zh-nb'), 'gs': ('甘肃话', 'zh-gs'),
+    'en': ('英语', None), 'ja': ('日语', 'ja'), 'ko': ('韩语', 'ko'),
+    'fr': ('法语', 'fr'), 'de': ('德语', 'de'), 'es': ('西班牙语', 'es'),
+    'ar': ('阿拉伯语', 'ar'), 'bg': ('保加利亚语', 'other'),
+    'ru': ('俄语', 'ru'), 'th': ('泰语', 'th'),
+}
+VOICES = {
+    'en': 'David_v3.1', 'ar': 'qwen-audio-3.1-tts-flash-naseem_ar',
+    'bg': 'qwen-audio-3.1-tts-flash-zora_bg', 'es': 'qwen-audio-3.1-tts-flash-albor_es',
+    'ru': 'qwen-audio-3.1-tts-flash-veter_ru', 'th': 'qwen-audio-3.1-tts-flash-sailom_th',
 }
 
 
@@ -17,12 +26,13 @@ def voice_models(settings, dialect):
     from .llm import OMNI_MODEL
     if not isinstance(settings, dict):
         raise SetupError('千问配置须为键值对象。')
-    if not isinstance(dialect, str) or dialect not in DIALECTS:
-        raise SetupError('不支持的输出方言，可选 ' + '、'.join(DIALECTS))
-    name, hint = DIALECTS[dialect]
+    if not isinstance(dialect, str) or dialect not in LANGUAGES:
+        raise SetupError('不支持的语言或方言，可选 ' + '、'.join(LANGUAGES))
+    name, hint = LANGUAGES[dialect]
     llm = build_config('llm', OMNI_MODEL, settings)
-    tts = build_config('tts', 'qwen-audio-3.1-tts-flash', settings, {'tts_voice': 'longanlingxin_v3.1'})
-    return dict(llm, dialect=name), dict(tts, language_hint=hint)
+    tts = build_config('tts', 'qwen-audio-3.1-tts-flash', settings,
+                       {'tts_voice': VOICES.get(dialect, 'longanlingxin_v3.1')})
+    return dict(llm, dialect=name, language=dialect), dict(tts, language_hint=hint)
 
 
 @lru_cache(maxsize=1)

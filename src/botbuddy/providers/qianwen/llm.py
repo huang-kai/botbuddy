@@ -26,7 +26,7 @@ def request_message(messages, config, tools=None):
         body['enable_thinking'] = False
     if tools is None:
         body['response_format'] = {'type': 'json_object'}
-    else:
+    elif tools:
         body.update(tools=tools, parallel_tool_calls=False)
     request = urllib.request.Request(config['endpoint'], method='POST',
         data=json.dumps(body).encode(), headers={'Content-Type': 'application/json',

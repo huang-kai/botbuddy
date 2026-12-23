@@ -6,6 +6,7 @@ import time
 from botbuddy.core.engine import execute, CleanupUnconfirmed, exclusive_interaction
 from botbuddy.core.planner import plan_audio, continue_plan
 from botbuddy.core.grounding import confirmation_for
+from botbuddy.voice.prompts import localize
 from botbuddy.voice.speech_cache import SpeechCache, NETWORK_ERROR_PROMPT, prompts_for
 from botbuddy.providers.errors import ProviderNetworkError
 from botbuddy.core.timing import measure
@@ -87,6 +88,9 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
 
         def ask(text, generation):
             speak(text, on_finished=lambda: microphone.listen(generation))
+
+        def announce(text):
+            speak(localize(text, llm_config))
 
         def recover_prompt(text, generation):
             try:
@@ -232,7 +236,7 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
                             if question:
                                 pending_plan = proposal
                                 history.clear()
-                                ask(question, generation)
+                                ask(localize(question, llm_config), generation)
                                 logger.info('VOICE_CONFIRMATION_PENDING')
                                 break
                         confirmed = False
@@ -241,7 +245,7 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
                             generation = microphone.suspend_interaction(generation)
                         try:
                             with measure('任务执行与反馈'):
-                                results = execute(proposal, registry, context, speak, checkpoint=checkpoint,
+                                results = execute(proposal, registry, context, announce, checkpoint=checkpoint,
                                                   cleanup_checkpoint=cleanup_checkpoint)
                         except CleanupUnconfirmed as error:
                             if not interaction:
