@@ -13,6 +13,20 @@ BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Bu
 
 安装向导默认不选技能，空格可勾选多个，回车后依次进入各技能自己的安装和配置向导；选择 `None` 可跳过技能安装，之后运行 `botbuddy onboard` 可补装。完整包的随包技能以 [release.json](release.json) 中的 `bundled_skills` 为准，其他技能可单独安装。版本变化见 [更新记录](CHANGELOG.md)，本机版本可用 `botbuddy --version` 查看。
 
+## 在新版 T1 / Q1 上使用语音门控
+
+本分支可以让原厂 Agent 保留唤醒和语音分段，把一整句 WAV 交给百炼理解和调用技能。启用后无需配置独立 ASR，也不切换 `only_voice` 或重启 Agent。30 秒没有有效语音就回到等待唤醒。
+
+**先检查[机载接口和门控规则](docs/voice-cutoff.md)。** SDK 会覆盖全局规则，退出时请求恢复全开、空规则。已有自定义规则的设备请先确认恢复方案。下面的命令适用于已安装本分支的机器人。
+
+```bash
+botbuddy onboard --lang yue   # 选择配置模型服务，保存固定粤语
+botbuddy start                # 读取保存的方言
+botbuddy start --lang zh      # 另一次会话临时改为普通话
+```
+
+已有百炼连接配置时，也可以直接执行 `botbuddy start --lang yue`。未指定 `--lang` 且未配置 `voice.dialect` 时仍走旧入口，会切换 `only_voice` 并重启。门控启动失败不会自动切到旧入口。当前成语接龙技能依赖旧入口，详见[兼容范围](docs/voice-cutoff.md)。
+
 ## 快速部署
 
 发行提供两种安装包：`botbuddy-<版本>.rpk` 是含随包技能的完整包，`botbuddy-<版本>-core.rpk` 是不附带技能的纯平台包。两者安装步骤相同；将 `<版本>` 替换为所下载包的版本号，详见[打包与产物说明](docs/packaging.md)。
@@ -68,7 +82,7 @@ botbuddy skill list
 botbuddy start
 ```
 
-说原厂唤醒词，等唤醒应答结束后再说“播放一首歌”或“开始成语接龙”。游戏独占期间 Buddy 暂停自己的语音处理，游戏结束并确认清理完成后再接管。按 `Ctrl+C` 退出 Buddy，等待原厂 Agent 恢复；不会因此关机。
+说原厂唤醒词，再说“播放一首歌”。门控模式以收到唤醒事件为准，无需等 Buddy 播放开场白。旧入口还可说“开始成语接龙”。按 `Ctrl+C` 退出，等待恢复结果。
 
 ```bash
 botbuddy onboard                    # 继续配置或补装随包技能
@@ -85,6 +99,7 @@ botbuddy update                     # 更新平台，保留兼容的技能版本
 | 想了解什么 | 阅读文档 |
 | --- | --- |
 | 平台架构、职责边界、设计原因 | [架构设计](docs/architecture.md) |
+| 语音门控、WAV 直传、固定方言与验收 | [原厂门控与百炼](docs/voice-cutoff.md) |
 | only_voice、唤醒、播报、收音、IDLE 与游戏交接 | [音频流程与设计原因](docs/audio-flow.md) |
 | 代码如何组织、各目录做什么 | [项目结构](docs/project-structure.md) |
 | 板型、安装位置、SSH、启动和退出 | [安装部署](docs/installation.md) |

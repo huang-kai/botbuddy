@@ -2,17 +2,34 @@
 
 用户说完一句话，原厂已经给出了分段音频。旧版 BotBuddy 还要切换 Agent 模式、重启进程、把音频送给 ASR，再把文字交给模型。新 SDK 允许把原厂处理停在 VAD，让能理解声音的模型直接处理这一句。
 
+> **启动前先确认全局门控可以由 BotBuddy 独占。** `SetVoiceCutoff` 每次都会覆盖全局档位和整张规则表。公开 SDK 没有配套的读取接口。BotBuddy 每次写空规则，退出时请求 `MASK_ALL=63` 和空规则，无法找回其他程序原先设置的规则。如果设备有自定义策略，先取得原始配置和恢复方案。
+
+## 先试一次粤语
+
+确认机器人已安装本分支，按下面的真机验收步骤检查机载接口。已配置北京地域百炼连接的机器可以直接运行 `botbuddy start --lang yue`。首次配置可在本分支源码目录执行以下命令。跨板安装后，后两条命令在实际安装板上执行。
+
+```bash
+source ./scripts/install.sh --no-onboard
+botbuddy onboard --lang yue
+botbuddy start
+```
+
+向导中选“配置模型服务”，填写百炼北京地域的 Host 和 Key，保存后再选择技能。已有凭据可复用。跳过模型服务不会保存新方言。也可以手动设置[配置文件](configuration.md)的 `voice.dialect`。`--lang` 优先且只影响这次启动。未配置方言、也没有传参时仍使用[旧入口](audio-flow.md)，它会切换 `only_voice` 并重启原厂 Agent。新入口不接受 `--asr-model`，遇到缺少门控或云服务错误不会回退到旧入口。
+
+以粤语为例，先说原厂唤醒词，再问“今日星期几呀？”，也可以用普通话追问。两句都按粤语合成。启动时不播报开场白，唤醒词本身由原厂引擎决定。按 `Ctrl+C` 退出后检查恢复结果。
+
 ```mermaid
 flowchart TD
     K[等待原厂唤醒词] -->|KwsResult| V[接收原厂 VAD 分段]
     V -->|静默 30 秒| K
-    V -->|完整语句| W[内存封装 WAV]
+    V -->|完整语句| W[暂停 VAD 并在内存封装 WAV]
     W --> Q[百炼 Qwen-Omni]
     Q -->|需要技能| P[读取 SKILL.md 和校验参数]
     P -->|通过原有确认流程| S[执行技能]
     S -->|真实结果| Q
     Q -->|对话回复| T[指定方言合成和播放]
-    T -->|播报结束| V
+    T -->|播报结束且仍在 30 秒内| V
+    T -->|已超时| K
 ```
 
 ## T1 和 Q1 的接口依据
@@ -29,11 +46,62 @@ flowchart TD
 
 `MASK_KWS=3` 保留采音和唤醒词检测，关闭 VAD 及后续处理。`MASK_VAD=7` 增加语音分段，原厂 ASR、NLU 和动作执行仍被截断。`MASK_ALL=63` 和空规则对应出厂全链路。待机仍要检测唤醒词，不能等同于麦克风断电。节电幅度需要同机测量。
 
+### 一句话的起止和超时
+
+1. [门控接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)检查服务与两个发布端，进入档位 3。仅接收新的、带关键词和事件编号的 `KwsResult`。普通分段、缓存的监听状态或上次的唤醒事件都不能开窗。
+2. 唤醒后切换到 7。按同一 `event_id` 从 BOS 拼到 EOS，保留首尾帧。沿用 0.2 至 15 秒的单句限制。缺少开头、编号错配、PCM 字节数为奇数、帧间隔超过 3 秒或分段超过 18 秒都丢弃。Best Effort 不保证每个中间包都到达，不能仅凭首尾帧证明无丢包。
+3. [语音会话](../src/botbuddy/voice/session.py)在调用模型、执行技能和播放前先回到 3，期间不接受新的业务语音。有效语句从 EOS 重新计 30 秒。模型判断为噪声时沿用原截止时间。播报和技能耗时计入这 30 秒，过期不重新开窗。截止前已开始的语句允许在上述限时内说完。
+4. 超时后清空对话记录和待确认任务。再次唤醒才能开始新对话。日志中可查 `VOICE_CUTOFF mask=3`、`mask=7`、`VOICE_WAITING_FOR_NATIVE_LISTENING` 和正常退出的 `mask=63`。只看到 3 也可能是正在处理或播报。
+
+门控失败时停止收音并报告错误。首次设置被明确拒绝时，原厂保持原状态，BotBuddy 不再写入。已接管或写入结果未知时，清理逻辑尝试恢复 63。强杀、掉电或服务离线会让清理失效。确认没有其他程序在用门控且原先就是默认规则后，可在本机 SDK 目录运行 `python3 examples/python/voice_cutoff.py`，选择 `MASK_ALL`（上述版本为选项 7），核实成功返回并实测原厂唤醒和回答。原有自定义规则应由持有规则的应用恢复。
+
 ## 百炼的输入和输出能力
 
 [Qwen-Omni 模型选型与 WAV 输入](https://help.aliyun.com/zh/model-studio/qwen-omni)列出非实时 `qwen3.8-omni-flash` 的 74 种输入语言和 39 种输入方言。粤语、香港粤语、四川话、上海话、闽南语等都在输入范围内。它可以直接理解完整 WAV，也支持[函数调用](https://help.aliyun.com/zh/model-studio/qwen-function-calling)。它输出文字或工具调用。方言发音由后续 TTS 的模型、音色和语种参数共同决定。
 
 [Qwen-Audio-TTS 音色表](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list)给出的 `qwen-audio-3.1-tts-flash` 多语种与方言音色包括 `longanlingxin_v3.1`。合成粤语时应使用粤语口语文案和单一提示 `language_hints: ["zh-yue"]`。可听懂的方言数量不能直接当成可稳定合成的方言数量。
+
+本分支提供下表中的输出选项。方言代码在 `--lang` 和 `voice.dialect` 中通用。输入语言由 Omni 自行理解，输出固定为所选方言。按模型音色表取交集，例如可听懂四川话，但当前音色没有列出四川话输出。
+
+| 代码 | 输出 | 合成提示 |
+| --- | --- | --- |
+| `zh` | 普通话 | 省略 |
+| `yue` | 粤语 | `zh-yue` |
+| `sh` | 上海话 | `zh-sh` |
+| `ne` | 东北话 | `zh-ne` |
+| `cq` | 重庆话 | `zh-cq` |
+| `sx` | 陕西话 | `zh-sx` |
+| `yn` | 云南话 | `zh-yn` |
+| `nb` | 宁波话 | `zh-nb` |
+| `gs` | 甘肃话 | `zh-gs` |
+
+[百炼请求代码](../src/botbuddy/providers/qianwen/llm.py)通过 [Chat Completions](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions) 提交 `input_audio`，使用 Base64 WAV。音频在内存中组装，不保存用户录音文件。读取技能和回传结果可能产生多次模型调用，同一轮历史中含有用户音频。跨轮只保留最近三轮的语音占位与文字回复，无法逐字回看用户原话。提示音缓存保存的是合成结果，按模型、音色和方言区分。
+
+## Skill 兼容范围
+
+[规划器](../src/botbuddy/core/planner.py)继续使用 `read_skill_file`、`get_skill_context` 和 `execute_tasks`。技能目录、注册、安装、配置、启停、参数校验、任务执行和结果回传方式均沿用原实现。无需修改 `SKILL.md`。以下边界会影响实际体验。
+
+- 模型在本轮第一次听取录音时可以返回 `voice_control`，用于判断噪声、退出助手，以及存在待确认计划时的明确“确认”或“取消”。技能文件、上下文和工具执行结果不能代替语音确认。判断依赖模型，不能保证零误判。
+- 没有独立转写。需要核对原话的技能收到空的 `request_text`，例如灯控可能会再确认目标。兼容桥保留 `PlayTts`，不创建或发布 `AsrResult`。不需要桥接时可加 `--sdk-bridge off`。
+- 模型按方言生成回答，宿主合成使用对应音色和语言提示。技能的原始结果保留原文，实际口语自然度要试听。随包的断网提示仍是普通话。自行播音的技能、歌曲和原厂提示不受该选项控制。
+- 独占应用仍自行管理语音。当前 BotSkills 中的 `chengyu-chain` 启动时会检查 `only_voice` 并订阅旧音频话题，门控模式下无法启动该游戏。BotBuddy 不会为它切换模式、重启 Agent 或冒充旧前端。需要游戏时可在已配置三项模型的旧入口运行。
+
+## 离线复核
+
+从 BotBuddy 仓库根目录可运行下列测试。设置了依赖的系统 Python 即可运行，测试替代 ROS 设备和百炼 HTTP 响应，不向真实设备发送指令。
+
+```bash
+PYTHONPATH=src:tests python3 -m unittest test_voice_cutoff test_omni test_tts test_cli.CliTests test_t1
+bash scripts/test.sh
+```
+
+工作区的 `../../sdk/qyro-t1-sdk` 和 `../../sdk/qyro-q1-sdk` 存在时，门控测试直接解析两套 SDK 的消息和服务定义。没有 SDK 的独立检出会使用最小门控模拟类型，桥接定义检查会跳过。完整脚本也会运行相邻 `BotSkills` 仓库中已存在的测试。离线通过只说明本地行为与请求结构符合预期。
+
+### 本分支的验证记录
+
+2026-12-23 在 Python 3.12 下，针对代码提交 `5058891` 的 BotBuddy 测试共 588 项通过，包含两套 SDK 消息定义、模拟唤醒和收音、临界超时、异常恢复、百炼请求结构、方言缓存、技能调用和确认过期。相邻七套 Skill 测试共运行 967 项，点歌台两个 SDK 子用例因引用旧目录而跳过。另用当前 SDK 补测时，旧 T1 测试还缺少模拟运控状态。临时提供状态和响应后，两机型的请求及响应字段检查均通过，未修改技能仓库。
+
+以上未连接机器人或真实百炼业务空间。机载门控与独立媒体播放能否共存、唤醒响应、发音效果、账号权限和待机功耗均待实测。
 
 ## 真机验收
 

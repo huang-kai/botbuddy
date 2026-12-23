@@ -39,7 +39,22 @@
 | 模型服务的 API Host、API Key、云端目录快照 | `~/.botbuddy/cfg/providers.yaml` |
 | 某个技能的业务设置 | `~/.botbuddy/cfg/skills/<name>/config.yaml`，也可运行 `skill configure` |
 
-模型使用 `provider:model` 表示，例如：
+## 门控和方言
+
+使用本分支的 `botbuddy onboard --lang yue` 并完成模型服务配置，或在已有 `cfg/config.yaml` 的 `voice` 节增加一行。保留同级其他字段，避免重复写两个 `voice`。
+
+```yaml
+voice:
+  dialect: yue
+```
+
+`botbuddy start --lang zh` 只覆盖本次输出，输入可使用多种方言。可选值见[门控说明](voice-cutoff.md)。门控会话固定使用 `qwen3.8-omni-flash` 和 `qwen-audio-3.1-tts-flash`，只读 `providers.yaml` 中 `qianwen` 的 `api_host` 与 `api_key`。不要求填写 ASR，也不使用旧模型目录快照。向导保存前校验连接参数格式，不调用云端。`botbuddy simulate --text` 仍使用原来的文本模型。
+
+删除 `dialect` 键并省略 `--lang` 才会回到旧入口。不要用空值代替删除，错误的方言值会阻止启动。
+
+## 旧入口和文本模型
+
+原有的三个模型使用 `provider:model` 表示，例如：
 
 ```yaml
 # cfg/config.yaml 中的模型部分
