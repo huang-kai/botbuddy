@@ -46,18 +46,17 @@ def host_command(runtime, command, *, ros=False):
 class VoiceFacade:
     """只装配框架自身的语音；不向 skill 注入设备能力。"""
     sample_rate = 16000
-    stream_id = 0
 
     def __init__(self, device):
         self.device = device
 
     def preflight(self):
-        from .speech_audio import native_preflight
-        return native_preflight()
+        from .voice_cutoff import cutoff_types
+        return cutoff_types()
 
     def microphone(self, runtime, robot):
-        from .native_voice import NativeVoiceInput
-        return NativeVoiceInput(runtime, robot, stream_id=self.stream_id)
+        from .voice_cutoff import CutoffVoiceInput
+        return CutoffVoiceInput(runtime, robot)
 
 
 class T1Voice(VoiceFacade):

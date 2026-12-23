@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from botbuddy.core.engine import CleanupUnconfirmed, Context, TurnInterrupted, execute, validate_plan
-from botbuddy.integrations.primebot.native_voice import NativeVoiceInput
+from botbuddy.integrations.primebot.voice_cutoff import CutoffVoiceInput
 from botbuddy.skills.processes import run_process
 from botbuddy.skills import processes
 from botbuddy.skills.registry import Registry
@@ -262,24 +262,23 @@ class SkillProcessRuntimeTests(unittest.TestCase):
         self.assertTrue(timed_out[0]['cleanup_confirmed'])
         self.assertLess(time.monotonic() - started, 15)
 
-    def test_slow_process_cleanup_keeps_new_generation_vad_boundaries(self):
+    def test_slow_process_cleanup_discards_audio_until_release(self):
         node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1)))
-        microphone = NativeVoiceInput(None, SimpleNamespace(node=node))
-        microphone.monitor_interrupt(0)
+        microphone = CutoffVoiceInput(None, SimpleNamespace(node=node))
         frames = []
         announcements = []
         def checkpoint():
             if (self.data / 'ready').exists():
-                self.assertEqual(microphone.begin_interrupt(0), 1)
+                self.assertEqual(microphone.reset_interaction(0), 1)
                 raise TurnInterrupted('external cancellation')
         def cleanup_checkpoint():
             self.assertTrue(self.context.cancelled.is_set())
             self.assertTrue(microphone.events.empty())
             if (self.data / 'cleanup-started').exists() and len(frames) < 2:
                 state = (1, 3)[len(frames)]
-                microphone.on_audio(SimpleNamespace(stream_id=0, audio_vad_state=SimpleNamespace(value=state),
+                microphone.on_audio(SimpleNamespace(event_id='stale', vad_state=state,
                     header=SimpleNamespace(stamp=SimpleNamespace(sec=0, nanosec=2)),
-                    audio_data=bytes([state]) * 6400))
+                    pcm=bytes([state]) * 6400))
                 frames.append(state)
                 if len(frames) == 2:
                     (self.data / 'cleanup-continue').touch()
@@ -294,9 +293,8 @@ class SkillProcessRuntimeTests(unittest.TestCase):
         self.assertTrue(self.context.cancelled.is_set())
         self.assertEqual(self.executed(), ['slow-wait'])
         self.assertEqual(len(announcements), 1)
-        microphone.resume_after_interrupt(1)
-        self.assertEqual(microphone.events.get_nowait(),
-                         (1, 'utterance', b'\x01' * 6400 + b'\x03' * 6400))
+        self.assertEqual(microphone.phase, 'muted')
+        self.assertTrue(microphone.events.empty())
 
     def test_abnormal_exit_recovers_independently_then_next_turn_can_run(self):
         first = execute(self.plan(self.task(mode='abnormal')), self.registry, self.context, announce=lambda _: None)

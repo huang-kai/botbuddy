@@ -13,6 +13,6 @@ logging:
   max_bytes: 10485760
   backup_count: 5
 voice:
-  # 在支持语音门控的 T1 / Q1 上启用 WAV 直传，zh 固定普通话，yue 固定粤语。
-  # dialect: yue
+  # 默认普通话。运行 botbuddy start --lang yue 可临时切换粤语。
+  dialect: zh
   speech_cache_entries: 128

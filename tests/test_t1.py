@@ -1,19 +1,15 @@
-"""T1 会话接管恢复与 SDK 兼容入口。"""
-import contextlib
+"""T1/Q1 音频互斥与 SDK 兼容入口。"""
 import fcntl
-import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
-from botbuddy.integrations.primebot import native_agent as agent
 from botbuddy.integrations.primebot.robot_audio import AudioError, audio_session
 import sys
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 from botbuddy.integrations.primebot.sdk_bridge import ENDPOINTS, SdkBridge, sdk_types
 from botbuddy.config.storage import SetupError
-from botbuddy.integrations.primebot.native_voice import NativeVoiceInput
+from botbuddy.integrations.primebot.voice_cutoff import CutoffVoiceInput
 from botbuddy.providers.errors import TtsNetworkError
 
 
@@ -29,176 +25,14 @@ class AgentStartupTimingTests(unittest.TestCase):
             self.assertTrue(all(robot.check().values()))
         robot.spin.assert_not_called()
 
-    def test_restart_returns_as_soon_as_process_is_running(self):
-        with patch.object(agent, 'agent_rpc'), patch.object(agent, 'confirm_agent'), \
-                patch.object(agent.time, 'sleep') as sleep:
-            agent.restart_agent(Path('/tmp'), 'http')
-        sleep.assert_not_called()
-
-
-class AgentRecoveryTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.runtime = Path(self.temp.name)
-        self.record = self.runtime / 'agent_mode.json'
-        self.mode = 'only_voice'
-        self.running = True
-        self.calls = []
-        self.fail_restart = False
-        self.stack = contextlib.ExitStack()
-        self.addCleanup(self.stack.close)
-        for name, impl in [('agent_backend', lambda _: 'http'), ('agent_target', lambda: {'series': 'T1', 'sku': 'T1-2X', 'host': 'local'}), ('agent_rpc', self.rpc),
-                           ('agent_mode', self.read_write), ('restart_agent', self.restart),
-                           ('confirm_agent', self.confirm)]:
-            self.stack.enter_context(patch.object(agent, name, side_effect=impl))
-        self.stack.enter_context(patch.object(agent, 'progress'))
-
-    def save(self, previous='normal', **changes):
-        data = dict(previous_running=True, previous_mode=previous,
-                    purpose='music_session', backend='http', target={'series': 'T1', 'sku': 'T1-2X', 'host': 'local'})
-        data.update(changes)
-        self.record.write_text(json.dumps(data))
-        return self.record.read_bytes()
-
-    def rpc(self, runtime, operation, backend):
-        self.calls.append(('rpc', operation))
-        if operation == 'start':
-            self.assertTrue(self.record.exists())
-            self.running = True
-        return {'status': 'Running(123)' if self.running else 'Idel(-1)',
-                'pid': 123 if self.running else -1}
-
-    def confirm(self, runtime, running, backend):
-        self.assertEqual(self.running, running)
-
-    def read_write(self, runtime, value=None):
-        if value is not None:
-            self.assertTrue(self.record.exists(), '改模式前必须保留恢复目标')
-            self.calls.append(('mode', value))
-            self.mode = value
-        return self.mode
-
-    def restart(self, runtime, backend):
-        self.assertTrue(self.record.exists(), '重启中断时仍须能恢复')
-        self.calls.append(('restart', self.mode))
-        if self.fail_restart:
-            raise AudioError('连接中断')
-
-    def test_interrupted_session_takes_over_directly_and_preserves_original(self):
-        original = self.save()
-        with agent.voice_only_agent(self.runtime):
-            self.assertEqual(self.mode, 'only_voice')
-            self.assertEqual(self.record.read_bytes(), original)
-            self.assertEqual([c for c in self.calls if c[0] == 'mode'],
-                             [('mode', 'only_voice')])
-            self.assertEqual([c for c in self.calls if c[0] == 'restart'],
-                             [('restart', 'only_voice')])
-        self.assertEqual(self.mode, 'normal')
-        self.assertFalse(self.record.exists())
-
-    def test_stopped_agent_with_record_is_started_before_takeover(self):
-        self.save()
-        self.running = False
-        with agent.voice_only_agent(self.runtime):
-            self.assertIn(('rpc', 'start'), self.calls)
-
-    def test_original_only_voice_is_preserved(self):
-        self.save(previous='only_voice')
-        with agent.voice_only_agent(self.runtime):
-            pass
-        self.assertEqual(self.mode, 'only_voice')
-        self.assertFalse(self.record.exists())
-
-    def test_repeated_restart_failure_preserves_exact_record_and_can_retry(self):
-        original = self.save()
-        self.fail_restart = True
-        with self.assertRaisesRegex(AudioError, '恢复.*记录.*保留'):
-            with agent.voice_only_agent(self.runtime):
-                self.fail('重启失败不应进入业务')
-        self.assertEqual(self.record.read_bytes(), original)
-        self.fail_restart = False
-        with agent.voice_only_agent(self.runtime):
-            self.assertEqual(self.mode, 'only_voice')
-        self.assertFalse(self.record.exists())
-
-    def test_mode_readback_mismatch_preserves_record(self):
-        original = self.save()
-        with patch.object(agent, 'agent_mode', return_value='only_voice'):
-            with self.assertRaisesRegex(AudioError, '恢复'):
-                with agent.voice_only_agent(self.runtime):
-                    pass
-        self.assertEqual(self.record.read_bytes(), original)
-
-    def test_takeover_readback_mismatch_does_not_enter_business(self):
-        self.save()
-        with patch.object(agent, 'agent_mode', return_value='normal'):
-            with self.assertRaisesRegex(AudioError, '未确认 only_voice'):
-                with agent.voice_only_agent(self.runtime):
-                    self.fail('接管模式未确认时不能进入业务')
-        self.assertFalse(self.record.exists(), '已经确认回到原模式')
-
-    def test_reentry_after_partial_restore_still_skips_normal_mode_write(self):
-        self.save()
-        self.mode = 'normal'
-        with agent.voice_only_agent(self.runtime):
-            self.assertEqual([c for c in self.calls if c[0] == 'mode'], [('mode', 'only_voice')])
-
-    def test_another_live_session_blocks_reentry_before_agent_changes(self):
-        original = self.save()
-        with (self.runtime / 'audio.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with self.assertRaisesRegex(AudioError, '已有.*任务运行'):
-                with audio_session(self.runtime):
-                    with agent.voice_only_agent(self.runtime):
+    def test_another_live_session_blocks_reentry_before_gate_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = Path(folder)
+            with (runtime / 'audio.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(AudioError, '已有.*任务运行'):
+                    with audio_session(runtime):
                         self.fail('已有会话时不能接管')
-        self.assertEqual(self.calls, [])
-        self.assertEqual(self.record.read_bytes(), original)
-
-    def test_invalid_records_never_change_agent(self):
-        for changes in ({'previous_mode': 'unknown'}, {'previous_running': False},
-                        {'purpose': 'unknown'}, {'backend': 'aima'}, {'target': {'series': 'Q1'}}):
-            with self.subTest(changes=changes):
-                original = self.save(**changes)
-                with self.assertRaises(AudioError):
-                    with agent.voice_only_agent(self.runtime):
-                        self.fail('非法记录不能接管')
-                self.assertEqual(self.record.read_bytes(), original)
-                self.assertEqual(self.calls, [])
-        for content in ('broken json', '[]'):
-            self.record.write_text(content)
-            with self.assertRaises(AudioError):
-                with agent.voice_only_agent(self.runtime):
-                    self.fail('损坏记录不能接管')
-            self.assertEqual(self.record.read_text(), content)
-
-    def test_legacy_probe_record_is_not_deleted_or_interpreted(self):
-        legacy = self.runtime / 'agent_voice_probe.json'
-        legacy.write_text('{}')
-        with self.assertRaisesRegex(AudioError, 'agent_voice_probe.json'):
-            with agent.voice_only_agent(self.runtime):
-                self.fail('其他程序记录不能套用当前恢复协议')
-        self.assertTrue(legacy.exists())
-        self.assertEqual(self.calls, [])
-
-    def test_normal_start_and_business_exception_restore_mode(self):
-        self.mode = 'normal'
-        with self.assertRaisesRegex(ValueError, 'business'):
-            with agent.voice_only_agent(self.runtime):
-                raise ValueError('business')
-        self.assertEqual(self.mode, 'normal')
-        self.assertFalse(self.record.exists())
-
-    def test_failed_exit_cleanup_is_recovered_on_next_start(self):
-        self.mode = 'normal'
-        with self.assertRaises(AudioError):
-            with agent.voice_only_agent(self.runtime):
-                self.fail_restart = True
-        self.assertTrue(self.record.exists())
-        self.fail_restart = False
-        with agent.voice_only_agent(self.runtime):
-            self.assertEqual(json.loads(self.record.read_text())['previous_mode'], 'normal')
-        self.assertFalse(self.record.exists())
 
 
 SDK_ROOT = Path(__file__).resolve().parents[3] / 'sdk'
@@ -369,9 +203,16 @@ class BridgeTests(unittest.TestCase):
             self.bridge.publish_asr('不能重复执行')
         self.bridge.publisher.publish.assert_not_called()
 
-    def test_playback_mutes_input_rejects_reentry_and_reopens_after_finish(self):
-        mic = NativeVoiceInput(None, NS(node=self.node))
+    def listening_mic(self):
+        mic = CutoffVoiceInput(None, NS(node=self.node))
+        mic.request = NS(MASK_KWS=3, MASK_VAD=7)
+        mic.set_mask = Mock()
+        mic.deadline = float('inf')
         mic.listen(0)
+        return mic
+
+    def test_playback_mutes_input_rejects_reentry_and_reopens_after_finish(self):
+        mic = self.listening_mic()
         self.bridge.busy = False
         self.assertTrue(self.submit().tts_resp.is_success)
         def speak(text, on_finished=None):
@@ -385,8 +226,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(mic.phase, 'listening')
 
     def test_playback_failure_releases_slot_and_waits_for_wake(self):
-        mic = NativeVoiceInput(None, NS(node=self.node))
-        mic.listen(0)
+        mic = self.listening_mic()
         self.bridge.busy = False
         self.submit()
         self.bridge.drain(Mock(side_effect=RuntimeError('failed')), mic)
@@ -395,8 +235,7 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(self.submit().tts_resp.is_success)
 
     def test_network_failure_releases_slot_and_propagates_to_offline_notice(self):
-        mic = NativeVoiceInput(None, NS(node=self.node))
-        mic.listen(0)
+        mic = self.listening_mic()
         self.bridge.busy = False
         self.submit()
         with self.assertRaises(TtsNetworkError):

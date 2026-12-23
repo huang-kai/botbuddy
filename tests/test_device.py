@@ -1,7 +1,6 @@
-"""型号识别、部署位置、管理后端与独立音频任务的语音调度。"""
+"""型号识别、部署位置与独立音频任务的语音调度。"""
 import contextlib
 from pathlib import Path
-import subprocess
 import tempfile
 import threading
 import unittest
@@ -9,8 +8,8 @@ from unittest.mock import Mock, patch
 
 from botbuddy.config.storage import SetupError
 from botbuddy.core.engine import Context, execute, validate_plan
-from botbuddy.integrations.primebot import device, native_agent
-from botbuddy.integrations.primebot.robot_audio import RobotAudio, AudioError
+from botbuddy.integrations.primebot import device
+from botbuddy.integrations.primebot.robot_audio import RobotAudio
 
 
 class DeviceTests(unittest.TestCase):
@@ -25,7 +24,7 @@ class DeviceTests(unittest.TestCase):
                     with patch.object(device, 'detect_device', return_value=identity):
                         facade = device.create_voice()
                     self.assertIsInstance(facade, kind)
-                    self.assertEqual(facade.stream_id, 0)
+                    self.assertEqual(facade.sample_rate, 16000)
 
     def test_missing_or_unknown_identity_never_defaults_to_t1(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -57,7 +56,7 @@ class DeviceTests(unittest.TestCase):
         with patch.dict('os.environ', {'PRIMEBOT_AUDIO_HOST': 'run@robot.example'}):
             self.assertEqual(device.audio_host(), 'run@robot.example')
 
-    def test_mode_rpc_uses_standard_sdk_for_both_models(self):
+    def test_ros_host_command_uses_standard_sdk_for_both_models(self):
         for series in ('T1', 'Q1'):
             with patch.object(device, 'detect_device', return_value=device.Device(series, series, '0')), \
                     patch.object(device, 'audio_host', return_value='local'):
@@ -65,28 +64,6 @@ class DeviceTests(unittest.TestCase):
                 self.assertIn('/robot/software/interface/aimdk_msgs', command)
                 self.assertNotIn('/housekeeper/', command)
                 self.assertNotIn('/app_proxy/', command)
-
-
-class AgentBackendTests(unittest.TestCase):
-    def test_yamo_is_selected_by_availability(self):
-        for code, stdout, expected in [(0, b'/usr/local/bin/yamo\n', 'yamo'), (1, b'', 'http')]:
-            with patch.object(native_agent, 'host_command', return_value=['probe']), \
-                    patch.object(native_agent.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, stdout)):
-                self.assertEqual(native_agent.agent_backend(Path('/tmp')), expected)
-
-    def test_transport_failure_cannot_be_treated_as_yamo_absence(self):
-        with patch.object(native_agent, 'host_command', return_value=['probe']), \
-                patch.object(native_agent.subprocess, 'run', return_value=subprocess.CompletedProcess([], 255, b'')):
-            with self.assertRaises(AudioError):
-                native_agent.agent_backend(Path('/tmp'))
-
-    def test_failed_yamo_write_never_falls_back_to_http(self):
-        with patch.object(native_agent, 'host_command', side_effect=lambda runtime, command: [command]) as command, \
-                patch.object(native_agent.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as run:
-            with self.assertRaises(AudioError):
-                native_agent.agent_rpc(Path('/tmp'), 'stop', 'yamo')
-            command.assert_called_once_with(Path('/tmp'), 'yamo em stop-app agent')
-            run.assert_called_once()
 
 
 class SpeakerSchedulingTests(unittest.TestCase):

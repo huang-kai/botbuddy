@@ -21,7 +21,6 @@ class Context:
     runtime: object = None
     skill_configs: dict = field(default_factory=dict)
     simulate: bool = True
-    asr_model: str | None = None
     cancelled: threading.Event = field(default_factory=threading.Event)
     owner_id: str = ''
     task_id: str = ''

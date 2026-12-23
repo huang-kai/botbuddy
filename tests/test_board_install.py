@@ -397,21 +397,18 @@ class SSHSetupTests(unittest.TestCase):
 
 
 class RobotOnboardingTests(unittest.TestCase):
-    def test_single_board_skips_ssh_and_only_queries_agent(self):
-        with tempfile.TemporaryDirectory() as temp, \
-                patch.object(ssh_setup, 'local_identity', return_value={'series': 'Q1', 'soc_index': '0'}), \
+    def test_single_board_skips_ssh_and_defers_gate_check_to_start(self):
+        ui = Mock()
+        with patch.object(ssh_setup, 'local_identity', return_value={'series': 'Q1', 'soc_index': '0'}), \
                 patch('botbuddy.integrations.primebot.device.audio_host', return_value='local'), \
-                patch.object(ssh_setup, 'setup_voice_ssh') as setup, \
-                patch('botbuddy.config.runtime.private_runtime', return_value=Path(temp)), \
-                patch('botbuddy.integrations.primebot.native_agent.agent_rpc',
-                      return_value={'status': 'Running(12)', 'pid': 12}) as rpc:
-            onboarding.configure_robot(Mock())
+                patch.object(ssh_setup, 'setup_voice_ssh') as setup:
+            onboarding.configure_robot(ui)
         setup.assert_not_called()
-        rpc.assert_called_once_with(Path(temp), 'state')
+        self.assertIn('语音门控', ui.info.call_args.args[0])
 
     def test_connection_failure_stops_before_model_and_skill_configuration(self):
         with patch.object(onboarding, 'configure_robot', side_effect=SetupError('运控板连接失败')), \
-                patch.object(onboarding, 'configure_model') as models, \
+                patch.object(onboarding, 'configure_voice_models') as models, \
                 patch.object(onboarding, 'bundled_skills') as skills:
             with self.assertRaises(SetupError):
                 onboarding.onboard(Mock())
@@ -428,19 +425,14 @@ class RobotOnboardingTests(unittest.TestCase):
         self.assertIn('botbuddy onboard', str(error.exception))
         self.assertNotIn('do-not-display-command', str(error.exception))
 
-    def test_dual_board_configures_connection_before_read_only_agent_check(self):
-        events = []
-        with tempfile.TemporaryDirectory() as temp, \
-                patch.object(ssh_setup, 'local_identity', return_value={'series': 'Q1', 'soc_index': '1'}), \
+    def test_dual_board_configures_ssh_before_gate_notice(self):
+        ui = Mock()
+        with patch.object(ssh_setup, 'local_identity', return_value={'series': 'Q1', 'soc_index': '1'}), \
                 patch('botbuddy.integrations.primebot.device.audio_host', return_value=ssh_setup.MOTION_HOST), \
-                patch.object(ssh_setup, 'setup_voice_ssh', side_effect=lambda *a: events.append('ssh')), \
-                patch('botbuddy.config.runtime.private_runtime', return_value=Path(temp)), \
-                patch('botbuddy.integrations.primebot.native_agent.agent_rpc',
-                      side_effect=lambda *a: events.append(a[1]) or {'status': 'Idel(-1)', 'pid': -1}):
-            ui = Mock()
+                patch.object(ssh_setup, 'setup_voice_ssh') as setup:
             onboarding.configure_robot(ui)
-        self.assertEqual(events, ['ssh', 'state'])
-        self.assertTrue(any('当前未运行' in call.args[0] for call in ui.info.call_args_list))
+        setup.assert_called_once_with(ssh_setup.MOTION_HOST, {'series': 'Q1', 'soc_index': '1'}, ui.info)
+        self.assertIn('语音门控', ui.info.call_args.args[0])
 
 
 if __name__ == '__main__':

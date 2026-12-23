@@ -1,8 +1,9 @@
 """T1 / Q1 原厂门控。ROS 回调只记事件，切换档位由主循环执行。"""
 import logging
+import queue
+import threading
 import time
 
-from .native_voice import NativeVoiceInput
 from .robot_audio import AudioError, AudioRequestRejected, check_cancel
 
 logger = logging.getLogger(__name__)
@@ -38,13 +39,50 @@ def stamp_ns(msg):
     return stamp.sec * 1_000_000_000 + stamp.nanosec
 
 
-class CutoffVoiceInput(NativeVoiceInput):
+class CutoffVoiceInput:
     def __init__(self, runtime, robot):
-        super().__init__(runtime, robot)
-        self.runtime = runtime
+        self.runtime, self.robot = runtime, robot
+        self.events = queue.Queue(maxsize=16)
+        self.closed = threading.Event()
+        self.generation = 0
+        self.error = self.buffer = None
+        self.subscriptions = []
+        self.phase = 'muted'
+        self.deadline = self.last_health_check = 0
         self.client = self.mask = self.wake = self.last_wake = None
         self.owned = False
         self.spoken_at = None
+
+    def current(self, generation):
+        return not self.closed.is_set() and generation == self.generation
+
+    def emit(self, kind, value=None):
+        try:
+            self.events.put_nowait((self.generation, kind, value))
+        except queue.Full:
+            self.error = AudioError('原厂语音事件积压，停止本次会话。')
+
+    def reset_interaction(self, generation):
+        if not self.current(generation):
+            return self.generation
+        # 独占技能可能改变全局门控，交还时重新写入，不能沿用宿主缓存。
+        returning = self.phase == 'exclusive'
+        self.phase, self.wake, self.buffer = 'muted', None, None
+        self.generation += 1
+        while True:
+            try:
+                self.events.get_nowait()
+            except queue.Empty:
+                break
+        if returning:
+            self.set_mask(self.request.MASK_KWS, force=True)
+        return self.generation
+
+    def suspend_interaction(self, generation):
+        if self.current(generation):
+            self.reset_interaction(generation)
+            self.phase = 'exclusive'
+        return self.generation
 
     def start(self):
         for name in ('agent_mode.json', 'agent_one_turn.json', 'agent_voice_probe.json',
@@ -66,10 +104,9 @@ class CutoffVoiceInput(NativeVoiceInput):
             self.robot.spin()
         check_cancel()
         self.wait_for_listening(self.generation)
-        self.ready.set()
 
-    def set_mask(self, mask):
-        if self.mask == mask:
+    def set_mask(self, mask, *, force=False):
+        if self.mask == mask and not force:
             return
         request = self.request()
         request.mask, request.rules = mask, []
@@ -98,7 +135,7 @@ class CutoffVoiceInput(NativeVoiceInput):
 
     def idle(self, generation):
         if self.current(generation) and self.phase != 'exclusive':
-            super().idle(generation)
+            self.phase, self.buffer = 'muted', None
             self.set_mask(self.request.MASK_KWS)
 
     def window_expired(self):
@@ -188,7 +225,11 @@ class CutoffVoiceInput(NativeVoiceInput):
         if self.closed.is_set():
             return
         try:
-            super().close()
+            self.closed.set()
+            self.buffer = None
+            for subscription in self.subscriptions:
+                self.robot.node.destroy_subscription(subscription)
+            self.subscriptions.clear()
         finally:
             if self.client is not None:
                 try:

@@ -147,6 +147,30 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (63, []))
         self.assertFalse(self.subscriptions)
 
+    def test_cancelled_exit_still_requests_full_mask_with_empty_rules_once(self):
+        from botbuddy.integrations.primebot.robot_audio import CANCEL
+        mic = self.microphone('q1')
+        calls = []
+        def restore(client, request, *, cancellable):
+            calls.append((request.mask, list(request.rules), cancellable))
+        with patch.object(mic.robot, 'call', side_effect=restore):
+            CANCEL.set()
+            try:
+                mic.close()
+                mic.close()
+            finally:
+                CANCEL.clear()
+        self.assertEqual(calls, [(63, [], False)])
+
+    def test_failed_restore_is_visible_and_never_recorded_as_success(self):
+        mic = self.microphone()
+        self.status = 2
+        with self.assertRaisesRegex(AudioError, 'mask=63'):
+            mic.close()
+        self.assertEqual(self.requests[-1], (63, []))
+        self.assertEqual(mic.mask, 3)
+        self.assertFalse(self.subscriptions)
+
     def test_rejected_first_mask_does_not_replace_another_apps_rules_on_cleanup(self):
         self.status = 2
         with self.assertRaises(AudioError):
@@ -269,7 +293,7 @@ class CutoffTests(unittest.TestCase):
                 cutoff_types()
         self.assertFalse(self.requests)
 
-    def dialogue(self, inputs, responses, registry=None):
+    def dialogue(self, inputs, responses, registry=None, **options):
         from botbuddy.config.storage import config_path, write_config
         from botbuddy.core.engine import Context
         from botbuddy.skills.registry import Registry
@@ -313,14 +337,81 @@ class CutoffTests(unittest.TestCase):
             http = opener.return_value.open
             http.side_effect = [io.BytesIO(r if isinstance(r, bytes) else json.dumps(r).encode()) for r in responses]
             with self.assertRaises(KeyboardInterrupt):
-                serve(registry, Context(), sdk_bridge='off', dialect='yue')
+                serve(registry, Context(), sdk_bridge='off', **options)
         return played, [call.args[0] for call in http.call_args_list]
+
+    def test_default_session_only_uses_omni_and_mandarin_without_asr_config(self):
+        from test_tts import tts_fixture
+        wav, result = tts_fixture()
+        answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': '你好。'}}]}
+        played, requests = self.dialogue(['wake', 1, 3], [answer, result, wav])
+        first, second, download = requests
+        self.assertIn('普通话', json.loads(first.data)['messages'][0]['content'])
+        self.assertNotIn('language_hints', json.loads(second.data)['input'])
+        self.assertEqual(played, [wav])
+        self.assertEqual([mask for mask, _ in self.requests], [3, 7, 3, 7, 63])
+
+    def test_exclusive_release_invalidates_old_callbacks_and_expired_answers(self):
+        mic = self.microphone()
+        self.publish()
+        mic.check_health()
+        self.publish(1)
+        self.publish(3)
+        mic.idle(0)
+        generation = mic.suspend_interaction(0)
+        self.assertTrue(mic.events.empty())
+        self.now += 31
+        mic.listen(0)
+        mic.wait_for_listening(generation)
+        self.assertEqual(mic.phase, 'exclusive')
+        self.assertTrue(mic.window_expired())
+        current = mic.reset_interaction(generation)
+        mic.listen(generation)
+        self.assertEqual(mic.phase, 'muted')
+        mic.wait_for_listening(current)
+        self.assertEqual(mic.phase, 'waiting')
+        self.assertEqual(self.requests, [(3, []), (7, []), (3, []), (3, [])])
+
+    def test_bad_or_incomplete_segments_do_not_extend_silence_deadline(self):
+        mic = self.microphone()
+        self.publish()
+        mic.check_health()
+        mic.events.get_nowait()
+        self.publish(3)
+        self.publish(1, pcm=b'')
+        self.publish(3, pcm=b'xx')
+        self.publish(1, pcm=bytes(32000 * 15))
+        self.publish(3)
+        self.publish(1)
+        self.now += 4
+        mic.check_health()
+        self.publish(3)
+        self.assertIsNone(mic.buffer)
+        self.assertTrue(mic.events.empty())
+        self.now = 130
+        mic.check_health()
+        self.assertEqual(mic.events.get_nowait()[1], 'timeout')
+        self.assertEqual(self.requests[-1], (3, []))
+
+    def test_host_reasserts_keyword_only_after_exclusive_child_even_if_cached(self):
+        mic = self.microphone()
+        generation = mic.suspend_interaction(0)
+        self.publish()
+        self.publish(1)
+        self.publish(3)
+        self.assertTrue(mic.events.empty())
+        generation = mic.reset_interaction(generation)
+        self.assertEqual(self.requests, [(3, []), (3, [])])
+        mic.wait_for_listening(generation)
+        self.assertTrue(mic.events.empty())
+        mic.close()
+        self.assertEqual(self.requests[-1], (63, []))
 
     def test_session_wake_wav_response_standby_and_cleanup(self):
         from test_tts import tts_fixture
         wav, result = tts_fixture()
         answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': '你好呀。'}}]}
-        played, requests = self.dialogue([1, 3, None, 1, 3, 'timeout', 1, 3], [answer, result, wav])
+        played, requests = self.dialogue([1, 3, None, 1, 3, 'timeout', 1, 3], [answer, result, wav], dialect='yue')
         self.assertEqual(played, [wav])
         self.assertEqual([mask for mask, _ in self.requests], [3, 7, 3, 7, 3, 63])
         first, second, download = requests
@@ -344,7 +435,7 @@ class CutoffTests(unittest.TestCase):
             tool('read', 'read_skill_file', dict(skill='yeelight', path='SKILL.md')),
             tool('run', 'execute_tasks', {'tasks': [task]}), result, wav,
             tool('noise', 'voice_control', dict(words='无有效语音')),
-        ], registry)
+        ], registry, dialect='yue')
         self.assertEqual(played, [wav])
         self.assertEqual(light.confirmation.call_args.args[2], '')
         question = json.loads(requests[2].data)['input']['text']

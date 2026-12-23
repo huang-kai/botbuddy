@@ -15,8 +15,25 @@ logger = logging.getLogger(__name__)
 
 IDENTITY = 'custom-synthesizer-pcm16-24k-v1'
 DEFAULTS = load_app_config()['voice']
-COMMON_PROMPTS = ('BotBuddy 已启动，你想做什么？', '我在，请说。', '还想做什么？', '语音助手已退出。')
+COMMON_PROMPTS = {
+    'exit': '语音助手已退出。',
+    'cancel': '已取消，请重新告诉我你的要求。',
+    'next': '接下来，你还想让我帮你做些什么呢？',
+    'ask': '请告诉我你想做什么。',
+    'error': '本轮未能完整完成，执行结果请以实际状态为准。请重新告诉我你的要求。',
+}
+CANTONESE_PROMPTS = {
+    'exit': '语音助手退出咗喇。',
+    'cancel': '取消咗喇，你想我做啲咩？',
+    'next': '仲想我帮你做啲咩？',
+    'ask': '你想我做啲咩？',
+    'error': '今次未完成，请核对实际情况，再讲一次你嘅要求。',
+}
 NETWORK_ERROR_PROMPT = '网络连接出现了问题，请重新连接网络。'
+
+
+def prompts_for(dialect):
+    return CANTONESE_PROMPTS if dialect == 'yue' else COMMON_PROMPTS
 
 
 class SpeechCache:

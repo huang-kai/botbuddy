@@ -100,18 +100,3 @@ def encode_asr_wav(pcm, sample_rate=48000):
         pcm = result.stdout
     # 原厂前端已经输出16kHz PCM，直接封装WAV，避免重复重采样。
     return vad_wav(pcm)
-
-
-def native_preflight():
-    """新流程只要求原厂消息定义和云配置，不再要求原始采音或本地唤醒模型。"""
-    models = {role: load_model(role) for role in ('asr', 'llm', 'tts')}
-    try:
-        from aimdk_msgs.msg import ProcessedAudioOutput, AgentConversationState
-    except ImportError:
-        raise AsrError('目标 T1/Q1 的原厂语音消息不可用，请加载该设备的 ROS 环境。') from None
-    for msg_type, fields in ((ProcessedAudioOutput, {'header', 'stream_id', 'audio_vad_state', 'audio_data'}),
-                             (AgentConversationState, {'main_state'})):
-        if not fields.issubset(msg_type.get_fields_and_field_types()):
-            raise AsrError('原厂语音消息定义不匹配。')
-    return {'capture_backend': 'native_processed_audio', 'sample_rate': 16000,
-            'stream_id': 0, 'cloud': {role: model['provider'] + ':' + model['model'] for role, model in models.items()}}

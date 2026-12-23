@@ -9,12 +9,23 @@ spec.loader.exec_module(module)
 
 class VoiceE2eTests(unittest.TestCase):
     def test_error_recovery_window_cannot_be_counted_as_success(self):
-        lines = ['ASR 播放周杰伦的晴天。', 'TTS 已播放 60 秒，歌曲已停止。', 'TTS 还想做什么？',
+        lines = ['VOICE_PROCESSING', 'TTS 已播放 60 秒，歌曲已停止。', 'TTS 接下来，你还想让我帮你做些什么呢？',
                  'AUDIO_ERROR 原厂音频提前停止或播放失败。', 'TURN_ERROR AudioError',
                  'TTS 本轮未能完整完成', 'VOICE_WINDOW_OPEN 30s']
         with self.assertRaisesRegex(RuntimeError, '不能'):
             module.require_clean_turn(lines)
 
     def test_clean_turn_can_pass(self):
-        module.require_clean_turn(['ASR 播放周杰伦的晴天。', 'TTS 已播放 60 秒，歌曲已停止。',
-                                   'TTS 还想做什么？', 'VOICE_WINDOW_OPEN 30s'])
+        module.require_clean_turn(['VOICE_PROCESSING', 'TTS 已播放 60 秒，歌曲已停止。',
+                                   'TTS 接下来，你还想让我帮你做些什么呢？', 'VOICE_WINDOW_OPEN 30s'])
+
+    def test_music_checks_gate_after_processing_and_rejects_wrong_target(self):
+        for gate in ('VOICE_WAITING_FOR_NATIVE_LISTENING expired', 'VOICE_WINDOW_OPEN 7.2s'):
+            session = object.__new__(module.Session)
+            session.changed = module.threading.Condition()
+            session.events = [dict(kind='robot', line=line) for line in (
+                'VOICE_PROCESSING', 'TTS 好的，正在播放音乐：周杰伦 晴天', 'TTS 已播放 10 秒，歌曲已停止。', gate)]
+            self.assertEqual(session.window_after_music(0, 10), 3)
+            session.events[1]['line'] = 'TTS 好的，正在播放音乐：另一首歌'
+            with self.assertRaisesRegex(RuntimeError, '目标'):
+                session.window_after_music(0, 10)

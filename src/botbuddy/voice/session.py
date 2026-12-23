@@ -1,13 +1,12 @@
-"""唯一语音会话：复用已验证的底层音频实现，不调用旧技能会话。"""
+"""原厂语音门控、整句 WAV 规划与技能交接。"""
 import logging
 import queue
 import time
-from contextlib import nullcontext
 
 from botbuddy.core.engine import execute, CleanupUnconfirmed, exclusive_interaction
-from botbuddy.core.planner import plan, plan_audio, continue_plan
-from botbuddy.core.grounding import vocabulary, confirmation_for, confirmation_answer
-from botbuddy.voice.speech_cache import SpeechCache, NETWORK_ERROR_PROMPT
+from botbuddy.core.planner import plan_audio, continue_plan
+from botbuddy.core.grounding import confirmation_for
+from botbuddy.voice.speech_cache import SpeechCache, NETWORK_ERROR_PROMPT, prompts_for
 from botbuddy.providers.errors import ProviderNetworkError
 from botbuddy.core.timing import measure
 
@@ -15,48 +14,34 @@ logger = logging.getLogger(__name__)
 INTERACTION_RECOVERY_INTERVAL = 5.0
 
 
-def serve(registry, context, sdk_bridge='namespaced', *, dialect=None):
-    """由 start 进入自动识别的机器人语音会话；设备预检、互斥和模式恢复集中在此管理。"""
+def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
+    """由 start 进入自动识别的机器人语音会话；设备预检、互斥和门控恢复集中在此管理。"""
     from botbuddy.integrations.primebot.device import create_voice
     from botbuddy.voice.audio import AudioOutput
+    from botbuddy.config.models import load_voice_models
     from botbuddy.config.runtime import private_runtime
     from botbuddy.integrations.primebot.robot_audio import audio_session, connect_soc0, check_cancel, AudioError
     from botbuddy.integrations.primebot.sdk_bridge import SdkBridge
 
     voice = create_voice()
     logger.info('ROBOT_VOICE %s %s', voice.device.series, voice.device.sku)
-    cutoff = dialect is not None
-    if cutoff:
-        from botbuddy.config.models import load_voice_models
-        from botbuddy.integrations.primebot.voice_cutoff import CutoffVoiceInput, cutoff_types
-        llm_config, tts_config = load_voice_models(dialect)
-        cutoff_types()
-    else:
-        from botbuddy.config.models import load_model
-        from botbuddy.integrations.primebot.native_agent import voice_only_agent
-        from botbuddy.integrations.primebot.speech_audio import encode_asr_wav
-        from botbuddy.providers import transcribe_wav
-        config = load_model('asr', context.asr_model)
-        llm_config = load_model('llm')
+    llm_config, tts_config = load_voice_models(dialect)
+    prompts = prompts_for(dialect)
+    voice.preflight()
     context.runtime = private_runtime()
     context.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
     registry.prepare_voice(context)
     connect_soc0(context.runtime)
     skill_context = {}
-    if cutoff:
-        logger.info('VOICE_OMNI %s %s', llm_config['model'], llm_config['dialect'])
-        speech = SpeechCache(context.runtime / 'tts-cache', config=tts_config)
-    else:
-        voice.preflight()
-        logger.info('ASR_MODEL %s:%s VOCABULARY_COUNT %s', config['provider'], config['model'], len(vocabulary(skill_context)))
-        speech = SpeechCache(context.runtime / 'tts-cache')
+    logger.info('VOICE_OMNI %s %s', llm_config['model'], llm_config['dialect'])
+    speech = SpeechCache(context.runtime / 'tts-cache', config=tts_config)
     with audio_session(context.runtime) as robot:
         status = robot.check()
         required = {'play_service': '播放服务', 'stop_service': '停止播放服务',
                     'soc0_ssh_connected': '跨板 SSH 连接'}
         missing = [label for key, label in required.items() if not status[key]]
         if missing:
-            raise AudioError('机器人音频接口未就绪：' + '、'.join(missing) + '。未接管原厂 Agent。')
+            raise AudioError('机器人音频接口未就绪：' + '、'.join(missing) + '。未设置语音门控。')
 
         audio_output = AudioOutput(context.runtime, context.checkpoint)
         last_network_notice = None
@@ -92,280 +77,248 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect=None):
             if network_notice:
                 last_network_notice = time.monotonic()
 
-        with nullcontext() if cutoff else voice_only_agent(context.runtime):
-            microphone = (CutoffVoiceInput(context.runtime, robot) if cutoff
-                          else voice.microphone(context.runtime, robot))
-            bridge = None if sdk_bridge == 'off' else SdkBridge(
-                robot.node, sdk_bridge, tts_only=cutoff,
-                available=lambda: microphone.phase in ('listening', 'waiting')
-                and microphone.buffer is None and microphone.events.empty())
-            history = []
-            pending_plan = None
-            def ask(text, generation):
-                speak(text, on_finished=lambda: microphone.listen(generation))
+        microphone = voice.microphone(context.runtime, robot)
+        bridge = None if sdk_bridge == 'off' else SdkBridge(
+            robot.node, sdk_bridge, tts_only=True,
+            available=lambda: microphone.phase in ('listening', 'waiting')
+            and microphone.buffer is None and microphone.events.empty())
+        history = []
+        pending_plan = None
 
-            def recover_prompt(text, generation):
-                try:
-                    try:
-                        ask(text, generation)
-                    except ProviderNetworkError:
-                        if text == NETWORK_ERROR_PROMPT:
-                            raise
-                        ask(NETWORK_ERROR_PROMPT, generation)
-                except CleanupUnconfirmed:
-                    raise
-                except Exception as error:
-                    check_cancel()
-                    if cutoff and microphone.error:
-                        raise microphone.error
-                    registry.check_resources(context, {'speaker'})
-                    audio_output.ensure_idle()
-                    logger.error('RECOVERY_PROMPT_FAILED %s', type(error).__name__)
-                    # 错误播报也可能失败；确认已停止后，等待原厂重新开放监听。
-                    microphone.wait_for_listening(generation)
-                    logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING recovery')
+        def ask(text, generation):
+            speak(text, on_finished=lambda: microphone.listen(generation))
 
-            def checkpoint():
-                check_cancel()
-                robot.spin()
-                if microphone.phase == 'exclusive':
-                    return
-                microphone.check_health()
-                if microphone.error:
-                    raise microphone.error
-                if bridge and bridge.service is not None:
-                    bridge.check()
-
-            def cleanup_checkpoint():
-                # 清理期间继续处理原厂订阅；不清除取消状态、不开始新任务或播报。
-                robot.spin(cancellable=False)
-                if microphone.phase == 'exclusive':
-                    return
-                microphone.check_health()
-                if microphone.error:
-                    raise microphone.error
-
-            def release_interaction(task, generation, *, recover=False):
-                # 子进程已由 execute 监督完成；独立查询设备状态后才能废弃游戏事件并交还监听。
-                resources = registry.skills[task['skill']]['actions'][task['action']]['resources']
-                while True:
-                    check_cancel()
-                    try:
-                        if not context.simulate:
-                            skill = registry.load(task['skill'])
-                            if recover:
-                                skill._verify(context, recover=True)
-                            else:
-                                confirmed = getattr(skill, 'take_cleanup_confirmation', None)
-                                if not callable(confirmed) or not confirmed():
-                                    skill._verify(context)
-                        registry.check_resources(context, resources)
-                    except CleanupUnconfirmed:
-                        # 旧进程/设备未释放时保持宿主存活和语音暂停，不能把清理失败当作退出 Buddy。
-                        # recover 仅处理该技能记录的资源，且由 _verify 先核对旧进程身份。
-                        logger.error('INTERACTION_RECOVERY_PENDING skill=%s', task['skill'])
-                        recover = True
-                        retry_at = time.monotonic() + INTERACTION_RECOVERY_INTERVAL
-                        while time.monotonic() < retry_at:
-                            check_cancel()
-                            robot.spin(cancellable=False)
-                            time.sleep(.02)
-                    else:
-                        logger.info('INTERACTION_RELEASED skill=%s', task['skill'])
-                        return microphone.reset_interaction(generation)
+        def recover_prompt(text, generation):
             try:
-                microphone.start()
-                deadline = time.monotonic() + 10
-                while not microphone.ready.is_set():
-                    checkpoint()
-                    if time.monotonic() > deadline:
-                        raise RuntimeError('麦克风未就绪')
-                if bridge:
-                    # 冲突在启动、每次请求和运行中检查，无需固定暂停发现。
-                    bridge.start()
-                    logger.info('SDK_BRIDGE %s %s', bridge.topic, bridge.service_name)
-                if not cutoff:
-                    try:
-                        speak('BotBuddy 已启动，你想做什么？')
-                    except ProviderNetworkError:
-                        speak(NETWORK_ERROR_PROMPT)
-                microphone.wait_for_listening(microphone.generation)
-                logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING startup')
-                while True:
-                    if bridge:
-                        bridge.busy = False
-                    checkpoint()
-                    if bridge:
-                        try:
-                            bridge.drain(speak, microphone)
-                        except ProviderNetworkError:
-                            check_cancel()
-                            history.clear()
-                            pending_plan = None
-                            ask(NETWORK_ERROR_PROMPT, microphone.generation)
-                            continue
-                    try:
-                        generation, kind, audio = microphone.events.get_nowait()
-                    except queue.Empty:
-                        continue
-                    if not microphone.current(generation):
-                        continue
-                    if kind == 'timeout':
-                        history.clear()
-                        pending_plan = None
-                        if not cutoff:
-                            microphone.wait_for_listening(generation)
-                        logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING %s', audio or 'silence')
-                        continue
-                    if kind == 'native_listening':
-                        # 原厂已开放监听；不声称检测到唤醒，也不追加 TTS 或重置收音。
-                        history.clear()
-                        pending_plan = None
-                        logger.info('VOICE_WINDOW_OPEN 30s after native listening')
-                        continue
-                    if bridge:
-                        bridge.busy = True
-                    microphone.idle(generation)
-                    context.cancelled.clear()
-                    turn_started = time.monotonic()
-                    logger.info('VOICE_PROCESSING')
-                    try:
-                        proposal = None
-                        if cutoff:
-                            with measure('WAV 直传与规划'):
-                                proposal = plan_audio(audio, registry, llm_config, history, skill_context, context=context,
-                                                      confirming=pending_plan is not None)
-                            text = proposal.control
+                try:
+                    ask(text, generation)
+                except ProviderNetworkError:
+                    if text == NETWORK_ERROR_PROMPT:
+                        raise
+                    ask(NETWORK_ERROR_PROMPT, generation)
+            except CleanupUnconfirmed:
+                raise
+            except Exception as error:
+                check_cancel()
+                if microphone.error:
+                    raise microphone.error
+                registry.check_resources(context, {'speaker'})
+                audio_output.ensure_idle()
+                logger.error('RECOVERY_PROMPT_FAILED %s', type(error).__name__)
+                # 错误播报也可能失败；确认已停止后，等待原厂重新开放监听。
+                microphone.wait_for_listening(generation)
+                logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING recovery')
+
+        def checkpoint():
+            check_cancel()
+            robot.spin()
+            if microphone.phase == 'exclusive':
+                return
+            microphone.check_health()
+            if microphone.error:
+                raise microphone.error
+            if bridge and bridge.service is not None:
+                bridge.check()
+
+        def cleanup_checkpoint():
+            # 清理期间继续处理原厂订阅；不清除取消状态、不开始新任务或播报。
+            robot.spin(cancellable=False)
+            if microphone.phase == 'exclusive':
+                return
+            microphone.check_health()
+            if microphone.error:
+                raise microphone.error
+
+        def release_interaction(task, generation, *, recover=False):
+            # 子进程已由 execute 监督完成；独立查询设备状态后才能废弃游戏事件并交还监听。
+            resources = registry.skills[task['skill']]['actions'][task['action']]['resources']
+            while True:
+                check_cancel()
+                try:
+                    if not context.simulate:
+                        skill = registry.load(task['skill'])
+                        if recover:
+                            skill._verify(context, recover=True)
                         else:
-                            with measure('ASR识别'):
-                                text = transcribe_wav(encode_asr_wav(audio, sample_rate=16000), config,
-                                                      vocabulary=vocabulary(skill_context))
+                            confirmed = getattr(skill, 'take_cleanup_confirmation', None)
+                            if not callable(confirmed) or not confirmed():
+                                skill._verify(context)
+                    registry.check_resources(context, resources)
+                except CleanupUnconfirmed:
+                    # 旧进程/设备未释放时保持宿主存活和语音暂停，不能把清理失败当作退出 Buddy。
+                    # recover 仅处理该技能记录的资源，且由 _verify 先核对旧进程身份。
+                    logger.error('INTERACTION_RECOVERY_PENDING skill=%s', task['skill'])
+                    recover = True
+                    retry_at = time.monotonic() + INTERACTION_RECOVERY_INTERVAL
+                    while time.monotonic() < retry_at:
                         check_cancel()
-                        if (cutoff and text == '无有效语音') or (not cutoff and not text.strip()):
-                            logger.info('VOICE_NO_SPEECH' if cutoff else 'ASR_NO_SPEECH')
-                            # 空识别不进入规划、不发声，也不为噪声重新续满30秒。
-                            microphone.listen(generation, reset_deadline=False)
-                            continue
-                        if not cutoff:
-                            logger.info('ASR %s', text)
-                            if bridge:
-                                bridge.publish_asr(text)
-                        if text.strip('。！？!? ') in {'退出助手', '退出语音助手'}:
-                            speak('语音助手退出咗喇。' if dialect == 'yue' else '语音助手已退出。')
-                            return
-                        answer = confirmation_answer(text)
-                        if pending_plan is not None and answer is False:
-                            pending_plan = None
-                            history.clear()
-                            ask('取消咗喇，你想我做啲咩？' if dialect == 'yue' else '已取消，请重新告诉我你的要求。', generation)
-                            continue
-                        confirmed = pending_plan is not None and answer is True
-                        if confirmed:
-                            proposal, pending_plan = pending_plan, None
-                        else:
-                            pending_plan = None
-                            check_cancel()
-                            if proposal is None:
-                                with measure('LLM计划'):
-                                    proposal = plan(text, registry, llm_config, history, skill_context, context=context)
-                        logger.info('PLAN_READY_SECONDS %s', round(time.monotonic() - turn_started, 3))
-                        executed = False
-                        while proposal['tasks']:
-                            if not confirmed:
-                                # 没有独立转写时不拿模型拟定的目标充当用户原话，交由技能保守询问。
-                                instruction = '' if cutoff else text
-                                if not cutoff and hasattr(proposal, 'state'):
-                                    instruction = next(message['content'] for message in reversed(proposal.state.messages)
-                                                       if message['role'] == 'user')
-                                question = confirmation_for(proposal, registry, instruction, skill_context, dialect=dialect)
-                                if question:
-                                    pending_plan = proposal
-                                    history.clear()
-                                    ask(question, generation)
-                                    logger.info('VOICE_CONFIRMATION_PENDING')
-                                    break
-                            confirmed = False
-                            interaction = exclusive_interaction(proposal, registry)
-                            if interaction:
-                                generation = microphone.suspend_interaction(generation)
-                            try:
-                                with measure('任务执行与反馈'):
-                                    results = execute(proposal, registry, context, speak, checkpoint=checkpoint,
-                                                      cleanup_checkpoint=cleanup_checkpoint)
-                            except CleanupUnconfirmed as error:
-                                if not interaction:
-                                    raise
-                                generation = release_interaction(interaction, generation, recover=True)
-                                raise RuntimeError('独占技能异常，资源已恢复，请重新发出指令。') from error
-                            except BaseException:
-                                if interaction:
-                                    generation = release_interaction(interaction, generation)
+                        robot.spin(cancellable=False)
+                        time.sleep(.02)
+                else:
+                    logger.info('INTERACTION_RELEASED skill=%s', task['skill'])
+                    return microphone.reset_interaction(generation)
+
+        try:
+            microphone.start()
+            if bridge:
+                # 冲突在启动、每次请求和运行中检查，无需固定暂停发现。
+                bridge.start()
+                logger.info('SDK_BRIDGE %s %s', bridge.topic, bridge.service_name)
+            logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING startup')
+            while True:
+                if bridge:
+                    bridge.busy = False
+                checkpoint()
+                if bridge:
+                    try:
+                        bridge.drain(speak, microphone)
+                    except ProviderNetworkError:
+                        check_cancel()
+                        history.clear()
+                        pending_plan = None
+                        ask(NETWORK_ERROR_PROMPT, microphone.generation)
+                        continue
+                try:
+                    generation, kind, audio = microphone.events.get_nowait()
+                except queue.Empty:
+                    continue
+                if not microphone.current(generation):
+                    continue
+                if kind == 'timeout':
+                    history.clear()
+                    pending_plan = None
+                    logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING %s', audio or 'silence')
+                    continue
+                if kind == 'native_listening':
+                    # 新唤醒词开始独立会话，清除上一次的计划与对话。
+                    history.clear()
+                    pending_plan = None
+                    logger.info('VOICE_WINDOW_OPEN 30s after KWS')
+                    continue
+                if bridge:
+                    bridge.busy = True
+                microphone.idle(generation)
+                context.cancelled.clear()
+                turn_started = time.monotonic()
+                logger.info('VOICE_PROCESSING')
+                try:
+                    check_cancel()
+                    with measure('WAV 直传与规划'):
+                        proposal = plan_audio(audio, registry, llm_config, history, skill_context, context=context,
+                                              confirming=pending_plan is not None)
+                    check_cancel()
+                    control = proposal.control
+                    if control == '无有效语音':
+                        logger.info('VOICE_NO_SPEECH')
+                        microphone.listen(generation, reset_deadline=False)
+                        continue
+                    if control in {'退出助手', '退出语音助手'}:
+                        break
+                    if pending_plan is not None and control == '取消':
+                        pending_plan = None
+                        history.clear()
+                        ask(prompts['cancel'], generation)
+                        continue
+                    confirmed = pending_plan is not None and control == '确认'
+                    if confirmed:
+                        proposal = pending_plan
+                    pending_plan = None
+                    logger.info('PLAN_READY_SECONDS %s', round(time.monotonic() - turn_started, 3))
+                    executed = False
+                    while proposal['tasks']:
+                        if not confirmed:
+                            # 没有独立转写时不拿模型拟定的目标充当用户原话，交由技能保守询问。
+                            question = confirmation_for(proposal, registry, '', skill_context, dialect=dialect)
+                            if question:
+                                pending_plan = proposal
+                                history.clear()
+                                ask(question, generation)
+                                logger.info('VOICE_CONFIRMATION_PENDING')
+                                break
+                        confirmed = False
+                        interaction = exclusive_interaction(proposal, registry)
+                        if interaction:
+                            generation = microphone.suspend_interaction(generation)
+                        try:
+                            with measure('任务执行与反馈'):
+                                results = execute(proposal, registry, context, speak, checkpoint=checkpoint,
+                                                  cleanup_checkpoint=cleanup_checkpoint)
+                        except CleanupUnconfirmed as error:
+                            if not interaction:
                                 raise
+                            generation = release_interaction(interaction, generation, recover=True)
+                            raise RuntimeError('独占技能异常，资源已恢复，请重新发出指令。') from error
+                        except BaseException:
                             if interaction:
                                 generation = release_interaction(interaction, generation)
-                            executed = True
-                            history.clear()
-                            check_cancel()
-                            if any(result.get('error_code') == 'network_unavailable' for result in results.values()):
-                                raise ProviderNetworkError('技能网络连接失败')
-                            if interaction:
-                                # 整局已结束，不能让旧启动请求经模型继续安排其他技能。
-                                break
-                            with measure('Agent结果回传'):
-                                proposal = continue_plan(proposal, results, registry)
-                        if pending_plan is not None:
-                            continue
-                        if executed:
-                            # 任务结束且资源核验通过后，以一条新提问交还宿主监听。
-                            if cutoff and microphone.window_expired():
-                                microphone.wait_for_listening(generation)
-                            else:
-                                ask('仲想我帮你做啲咩？' if dialect == 'yue' else '接下来，你还想让我帮你做些什么呢？', generation)
+                            raise
+                        if interaction:
+                            generation = release_interaction(interaction, generation)
+                        executed = True
+                        history.clear()
+                        check_cancel()
+                        if any(result.get('error_code') == 'network_unavailable' for result in results.values()):
+                            raise ProviderNetworkError('技能网络连接失败')
+                        if interaction:
+                            # 整局已结束，不能让旧启动请求经模型继续安排其他技能。
+                            break
+                        with measure('Agent结果回传'):
+                            proposal = continue_plan(proposal, results, registry)
+                    if pending_plan is not None:
+                        continue
+                    if executed:
+                        # 任务结束且资源核验通过后，以一条新提问交还宿主监听。
+                        if microphone.window_expired():
+                            microphone.wait_for_listening(generation)
+                            logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING expired')
                         else:
-                            history.extend([{'role': 'user', 'content': text or '（上一轮语音）'},
-                                            {'role': 'assistant', 'content': proposal['reply']}])
-                            history = history[-6:]
-                            ask(proposal['reply'] or ('你想我做啲咩？' if dialect == 'yue' else '请告诉我你想做什么。'), generation)
-                    except CleanupUnconfirmed:
-                        logger.error('VOICE_CLEANUP_UNCONFIRMED 已停止接收新任务，设备资源释放未确认。')
-                        raise
-                    except ProviderNetworkError as error:
-                        check_cancel()
-                        # execute 仅在清理完成后传播原异常；隔离检查仍须先于恢复播报。
-                        registry.check_resources(context, {'speaker'})
-                        audio_output.ensure_idle()
-                        context.cancelled.clear()
-                        logger.error('TURN_NETWORK_ERROR %s', type(error).__name__)
-                        history.clear()
-                        pending_plan = None
-                        microphone.idle(generation)
-                        recover_prompt(NETWORK_ERROR_PROMPT, generation)
-                    except Exception as error:
-                        check_cancel()
-                        if cutoff and microphone.error:
-                            raise microphone.error
-                        # execute 已等待本轮清理；先确认资源可用，再解除本轮取消，允许恢复播报。
-                        registry.check_resources(context, {'speaker'})
-                        audio_output.ensure_idle()
-                        context.cancelled.clear()
-                        logger.error('TURN_ERROR %s', type(error).__name__)
-                        if isinstance(error, AudioError):
-                            logger.error('AUDIO_ERROR %s', str(error))
-                        history.clear()
-                        pending_plan = None
-                        microphone.idle(generation)
-                        recover_prompt('今次未完成，请核对实际情况，再讲一次你嘅要求。' if dialect == 'yue' else
-                                       '本轮未能完整完成，执行结果请以实际状态为准。请重新告诉我你的要求。', generation)
-                    logger.info('TURN_SECONDS %s', round(time.monotonic() - turn_started, 3))
-                    if microphone.phase == 'listening':
-                        logger.info('VOICE_WINDOW_OPEN %.1fs · 等待原厂 VAD 音频', max(0, microphone.deadline - time.monotonic()))
+                            ask(prompts['next'], generation)
+                    else:
+                        history.extend([{'role': 'user', 'content': '（上一轮语音）'},
+                                        {'role': 'assistant', 'content': proposal['reply']}])
+                        history = history[-6:]
+                        ask(proposal['reply'] or prompts['ask'], generation)
+                except CleanupUnconfirmed:
+                    logger.error('VOICE_CLEANUP_UNCONFIRMED 已停止接收新任务，设备资源释放未确认。')
+                    raise
+                except ProviderNetworkError as error:
+                    check_cancel()
+                    # execute 仅在清理完成后传播原异常；隔离检查仍须先于恢复播报。
+                    registry.check_resources(context, {'speaker'})
+                    audio_output.ensure_idle()
+                    context.cancelled.clear()
+                    logger.error('TURN_NETWORK_ERROR %s', type(error).__name__)
+                    history.clear()
+                    pending_plan = None
+                    microphone.idle(generation)
+                    recover_prompt(NETWORK_ERROR_PROMPT, generation)
+                except Exception as error:
+                    check_cancel()
+                    if microphone.error:
+                        raise microphone.error
+                    # execute 已等待本轮清理；先确认资源可用，再解除本轮取消，允许恢复播报。
+                    registry.check_resources(context, {'speaker'})
+                    audio_output.ensure_idle()
+                    context.cancelled.clear()
+                    logger.error('TURN_ERROR %s', type(error).__name__)
+                    if isinstance(error, AudioError):
+                        logger.error('AUDIO_ERROR %s', str(error))
+                    history.clear()
+                    pending_plan = None
+                    microphone.idle(generation)
+                    recover_prompt(prompts['error'], generation)
+                logger.info('TURN_SECONDS %s', round(time.monotonic() - turn_started, 3))
+                if microphone.phase == 'listening':
+                    logger.info('VOICE_WINDOW_OPEN %.1fs · 等待原厂 VAD 音频', max(0, microphone.deadline - time.monotonic()))
+            # 告别语失败也必须退出并恢复门控，不能进入下一轮错误恢复。
+            speak(prompts['exit'])
+        finally:
+            context.cancelled.set()
+            try:
+                if bridge:
+                    bridge.close()
             finally:
-                context.cancelled.set()
                 try:
-                    if bridge:
-                        bridge.close()
+                    microphone.close()
                 finally:
-                    try:
-                        microphone.close()
-                    finally:
-                        audio_output.close()
+                    audio_output.close()

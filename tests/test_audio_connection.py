@@ -97,35 +97,18 @@ class ConnectionTests(unittest.TestCase):
             stack.enter_context(patch('botbuddy.config.runtime.private_runtime', return_value=self.runtime))
             for name in ('connect_soc0',):
                 stack.enter_context(patch('botbuddy.integrations.primebot.robot_audio.' + name))
-            stack.enter_context(patch('botbuddy.integrations.primebot.speech_audio.native_preflight'))
-            stack.enter_context(patch('botbuddy.config.models.load_model', return_value={
-                'provider': 'qianwen', 'model': 'test-only', 'endpoint': 'https://example.invalid', 'voice': 'test-only'}))
-            stack.enter_context(patch('botbuddy.voice.session.vocabulary', return_value=[]))
+            stack.enter_context(patch('botbuddy.integrations.primebot.voice_cutoff.cutoff_types'))
+            stack.enter_context(patch('botbuddy.config.models.load_voice_models', return_value=(
+                {'model': 'test-only', 'dialect': '普通话'},
+                {'provider': 'qianwen', 'model': 'test-only', 'endpoint': 'https://example.invalid'})))
             stack.enter_context(patch('botbuddy.integrations.primebot.robot_audio.audio_session',
                                       return_value=contextlib.nullcontext(robot)))
             stack.enter_context(patch('botbuddy.integrations.primebot.device.detect_device',
                 return_value=SimpleNamespace(series='T1', sku='T1-2X', soc_index='1')))
-            agent = stack.enter_context(patch('botbuddy.integrations.primebot.native_agent.voice_only_agent'))
+            microphone = stack.enter_context(patch('botbuddy.integrations.primebot.voice_cutoff.CutoffVoiceInput'))
             with self.assertRaisesRegex(AudioError, '停止播放服务.*跨板 SSH'):
                 serve(registry, context)
-            agent.assert_not_called()
-
-    def test_native_preflight_checks_each_selected_model_and_vendor_message_fields(self):
-        import sys
-        from botbuddy.integrations.primebot.speech_audio import native_preflight
-        from botbuddy.providers.errors import AsrError
-        fields = {'header', 'stream_id', 'audio_vad_state', 'audio_data'}
-        audio = SimpleNamespace(get_fields_and_field_types=lambda: fields)
-        state = SimpleNamespace(get_fields_and_field_types=lambda: {'main_state'})
-        with patch('botbuddy.integrations.primebot.speech_audio.require_robot'), \
-                patch('botbuddy.integrations.primebot.speech_audio.load_model', side_effect=lambda role: {'provider': role, 'model': 'test-only'}) as load, \
-                patch.dict(sys.modules, {'aimdk_msgs.msg': SimpleNamespace(ProcessedAudioOutput=audio, AgentConversationState=state)}):
-            self.assertEqual(native_preflight()['cloud'], {
-                'asr': 'asr:test-only', 'llm': 'llm:test-only', 'tts': 'tts:test-only'})
-            self.assertEqual([call.args[0] for call in load.call_args_list], ['asr', 'llm', 'tts'])
-            fields.remove('audio_data')
-            with self.assertRaises(AsrError):
-                native_preflight()
+            microphone.assert_not_called()
 
 
 class AudioIdleTests(unittest.TestCase):

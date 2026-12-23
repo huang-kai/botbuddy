@@ -48,15 +48,30 @@ class CliTests(unittest.TestCase):
         self.assertIs(args[0], registry)
         self.assertFalse(args[1].simulate)
         self.assertEqual(serve.call_args.kwargs['sdk_bridge'], 'namespaced')
-        self.assertIn('only_voice', '\n'.join(output.output))
+        self.assertEqual(serve.call_args.kwargs['dialect'], 'zh')
+        self.assertIn('普通话', '\n'.join(output.output))
         self.assertIn('退出', '\n'.join(output.output))
 
     def test_start_passes_only_documented_advanced_options(self):
         with patch('botbuddy.cli.commands.Registry', return_value=Mock(skills={})),\
                 patch('botbuddy.voice.session.serve') as serve, contextlib.redirect_stdout(io.StringIO()):
-            run(['start', '--sdk-bridge', 'off', '--asr-model', 'qwen-audio-3.1-asr-flash'])
-        self.assertEqual(serve.call_args.kwargs['sdk_bridge'], 'off')
-        self.assertEqual(serve.call_args.args[1].asr_model, 'qwen-audio-3.1-asr-flash')
+            run(['start', '--sdk-bridge', 'off'])
+        self.assertEqual(serve.call_args.kwargs, {'sdk_bridge': 'off', 'dialect': 'zh'})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run(['start', '--asr-model', 'qwen-audio-3.1-asr-flash'])
+
+    def test_onboard_without_language_configures_mandarin_gate(self):
+        from botbuddy.config.storage import config_path, read_config
+        ui = Mock()
+        ui.confirm.return_value = True
+        ui.ask.side_effect = ['dashscope.aliyuncs.com', 'test-only']
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
+                patch('botbuddy.cli.wizard.Wizard', return_value=ui), \
+                patch('botbuddy.cli.onboarding.bundled_skills', return_value={}), \
+                patch('urllib.request.build_opener') as cloud:
+            run(['onboard'])
+            self.assertEqual(read_config(config_path('config.yaml'))['voice']['dialect'], 'zh')
+            cloud.assert_not_called()
 
     def test_start_uses_configured_dialect_and_one_time_override_without_asr(self):
         from botbuddy.config.storage import config_path, write_config
@@ -82,7 +97,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
                 patch('botbuddy.cli.wizard.Wizard', return_value=ui), \
                 patch('botbuddy.cli.onboarding.bundled_skills', return_value={}), \
-                patch('botbuddy.cli.onboarding.configure_model') as legacy, \
+                patch('botbuddy.config.models.configure_model') as legacy, \
                 patch('urllib.request.build_opener') as cloud:
             config, providers = config_path('config.yaml'), config_path('providers.yaml')
             settings = {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture', 'models': {'asr': ['old']}}
@@ -95,9 +110,11 @@ class CliTests(unittest.TestCase):
             self.assertEqual(providers.stat().st_mode & 0o777, 0o600)
             legacy.assert_not_called()
             cloud.assert_not_called()
-            with patch('botbuddy.voice.speech_cache.SpeechCache') as cache, contextlib.redirect_stdout(io.StringIO()):
+            with patch('botbuddy.config.runtime.private_runtime', return_value=Path(root)), \
+                    patch('botbuddy.voice.speech_cache.SpeechCache') as cache, contextlib.redirect_stdout(io.StringIO()):
                 run(['tts', 'warmup'])
                 self.assertEqual(cache.call_args.kwargs['config']['language_hint'], 'zh-yue')
+                self.assertIn('语音助手退出咗喇。', [c.args[0] for c in cache.return_value.prepare.call_args_list])
 
     def test_old_flags_and_unsafe_option_combinations_are_rejected_before_start(self):
         for args in (['--voice', '--live', '--allow-only-voice'],
@@ -137,12 +154,13 @@ class CliTests(unittest.TestCase):
     def test_tts_warmup_is_separate_from_start_and_deduplicates_text(self):
         from botbuddy.voice.speech_cache import COMMON_PROMPTS
         cache = Mock()
-        with patch('botbuddy.voice.speech_cache.SpeechCache', return_value=cache),\
+        with patch('botbuddy.config.models.load_voice_models', return_value=({}, {})), \
+                patch('botbuddy.voice.speech_cache.SpeechCache', return_value=cache),\
                 patch('botbuddy.config.runtime.private_runtime', return_value=Path('/tmp/test-only')),\
                 patch('botbuddy.cli.commands.Registry') as registry,\
                 patch('botbuddy.voice.session.serve') as serve, contextlib.redirect_stdout(io.StringIO()):
             run(['tts', 'warmup', '--text', '测试', '--text', '测试'])
-        self.assertEqual([call.args[0] for call in cache.prepare.call_args_list], [*COMMON_PROMPTS, '测试'])
+        self.assertEqual([call.args[0] for call in cache.prepare.call_args_list], [*COMMON_PROMPTS.values(), '测试'])
         registry.assert_not_called()
         serve.assert_not_called()
 
