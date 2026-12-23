@@ -9,23 +9,23 @@ BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Bu
 | 技能 | 功能 |
 | --- | --- |
 | 点歌台 `diangetai` | QQ 音乐登录、搜歌与播放，可配置动作、表情和灯光联动 |
-| 成语接龙 `chengyu-chain` | 独占式语音游戏，自己处理答题、解释和退出，结束后交回 Buddy |
+| 成语接龙 `chengyu-chain` | 现有版本依赖原来的收音方式，暂不支持本分支 |
 
 安装向导默认不选技能，空格可勾选多个，回车后依次进入各技能自己的安装和配置向导；选择 `None` 可跳过技能安装，之后运行 `botbuddy onboard` 可补装。完整包的随包技能以 [release.json](release.json) 中的 `bundled_skills` 为准，其他技能可单独安装。版本变化见 [更新记录](CHANGELOG.md)，本机版本可用 `botbuddy --version` 查看。
 
 ## 在新版 T1 / Q1 上使用语音门控
 
-本分支可以让原厂 Agent 保留唤醒和语音分段，把一整句 WAV 交给百炼理解和调用技能。启用后无需配置独立 ASR，也不切换 `only_voice` 或重启 Agent。30 秒没有有效语音就回到等待唤醒。
+本分支启动后直接使用原厂语音门控，默认用普通话回答。原厂 Agent 保持运行。唤醒后，BotBuddy 将一整句 WAV 交给百炼理解和调用技能，无需独立 ASR。连续 30 秒没有有效语音，关闭 VAD，等待下一个唤醒词。
 
-**先检查[机载接口和门控规则](docs/voice-cutoff.md)。** SDK 会覆盖全局规则，退出时请求恢复全开、空规则。已有自定义规则的设备请先确认恢复方案。下面的命令适用于已安装本分支的机器人。
+**先检查[机载接口和门控规则](docs/voice-cutoff.md)。** 门控设置会覆盖全局规则。退出时请求恢复原厂全开并清空规则。设备上若已有自定义规则，请先保留原始配置。
 
 ```bash
-botbuddy onboard --lang yue   # 选择配置模型服务，保存固定粤语
-botbuddy start                # 读取保存的方言
-botbuddy start --lang zh      # 另一次会话临时改为普通话
+botbuddy onboard             # 首次配置百炼连接和技能
+botbuddy start               # 默认普通话
+botbuddy start --lang yue    # 退出上一场会话后，临时改用粤语
 ```
 
-已有百炼连接配置时，也可以直接执行 `botbuddy start --lang yue`。未指定 `--lang` 且未配置 `voice.dialect` 时仍走旧入口，会切换 `only_voice` 并重启。门控启动失败不会自动切到旧入口。当前成语接龙技能依赖旧入口，详见[兼容范围](docs/voice-cutoff.md)。
+`--lang` 只指定输出方言。要长期使用粤语，可执行 `botbuddy onboard --lang yue` 并保存模型服务配置，或设置 `voice.dialect: yue`。设备缺少门控接口时，启动会报错并停止。详见[方言范围与技能兼容性](docs/voice-cutoff.md)。
 
 ## 快速部署
 
@@ -57,11 +57,9 @@ botbuddy start           # 启动语音会话
 
 ### 从源码或解压 RPK 安装
 
-从源码安装：
+将 `feat/voice-cutoff-omni` 分支源码复制到机器人，在包含 `main.py` 的 BotBuddy 根目录执行以下命令。使用 RPK 时请先确认安装包由本分支构建。
 
 ```bash
-git clone https://github.com/huang-kai/botbuddy.git botbuddy
-cd botbuddy
 source ./scripts/install.sh
 ```
 
@@ -82,7 +80,7 @@ botbuddy skill list
 botbuddy start
 ```
 
-说原厂唤醒词，再说“播放一首歌”。门控模式以收到唤醒事件为准，无需等 Buddy 播放开场白。旧入口还可说“开始成语接龙”。按 `Ctrl+C` 退出，等待恢复结果。
+说原厂唤醒词，再说“播放一首歌”。BotBuddy 启动后安静等待唤醒。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63`。
 
 ```bash
 botbuddy onboard                    # 继续配置或补装随包技能
@@ -100,7 +98,7 @@ botbuddy update                     # 更新平台，保留兼容的技能版本
 | --- | --- |
 | 平台架构、职责边界、设计原因 | [架构设计](docs/architecture.md) |
 | 语音门控、WAV 直传、固定方言与验收 | [原厂门控与百炼](docs/voice-cutoff.md) |
-| only_voice、唤醒、播报、收音、IDLE 与游戏交接 | [音频流程与设计原因](docs/audio-flow.md) |
+| 唤醒、30 秒计时、播报和独占技能交接 | [音频流程与设计原因](docs/audio-flow.md) |
 | 代码如何组织、各目录做什么 | [项目结构](docs/project-structure.md) |
 | 板型、安装位置、SSH、启动和退出 | [安装部署](docs/installation.md) |
 | 命令与参数 | [命令参考](docs/commands.md) |

@@ -35,13 +35,13 @@
 
 | 想修改什么 | 文件 |
 | --- | --- |
-| 当前使用的模型、TTS 音色、日志设置 | `~/.botbuddy/cfg/config.yaml` |
+| 输出方言、语音缓存、文本模型、日志设置 | `~/.botbuddy/cfg/config.yaml` |
 | 模型服务的 API Host、API Key、云端目录快照 | `~/.botbuddy/cfg/providers.yaml` |
 | 某个技能的业务设置 | `~/.botbuddy/cfg/skills/<name>/config.yaml`，也可运行 `skill configure` |
 
 ## 门控和方言
 
-使用本分支的 `botbuddy onboard --lang yue` 并完成模型服务配置，或在已有 `cfg/config.yaml` 的 `voice` 节增加一行。保留同级其他字段，避免重复写两个 `voice`。
+语音门控默认开启，默认使用普通话。要固定粤语，运行 `botbuddy onboard --lang yue` 并完成模型服务配置，或在已有 `cfg/config.yaml` 的 `voice` 节增加一行。保留同级其他字段，避免重复写两个 `voice`。
 
 ```yaml
 voice:
@@ -50,38 +50,18 @@ voice:
 
 `botbuddy start --lang zh` 只覆盖本次输出，输入可使用多种方言。可选值见[门控说明](voice-cutoff.md)。门控会话固定使用 `qwen3.8-omni-flash` 和 `qwen-audio-3.1-tts-flash`，只读 `providers.yaml` 中 `qianwen` 的 `api_host` 与 `api_key`。不要求填写 ASR，也不使用旧模型目录快照。向导保存前校验连接参数格式，不调用云端。`botbuddy simulate --text` 仍使用原来的文本模型。
 
-删除 `dialect` 键并省略 `--lang` 才会回到旧入口。不要用空值代替删除，错误的方言值会阻止启动。
+`--lang` 优先级高于 `voice.dialect`。配置中不写 `dialect` 时使用 `zh`。空值或不支持的方言会阻止启动。
 
-## 旧入口和文本模型
-
-原有的三个模型使用 `provider:model` 表示，例如：
+## 百炼连接示例
 
 ```yaml
-# cfg/config.yaml 中的模型部分
-asr:
-  model: "qianwen:qwen3-asr-flash"
-llm:
-  model: "qianwen:qwen-plus"
-tts:
-  model: "qianwen:qwen-audio-3.0-tts-plus"
-  tts_voice: longanlingxin
-```
-
-对应的服务连接信息放在 `providers.yaml`：
-
-```yaml
+# cfg/providers.yaml
 qianwen:
   api_host: dashscope.aliyuncs.com
   api_key: "填写自己的 API Key"
-  models:
-    asr: [qwen3-asr-flash]
-    llm: [qwen-plus]
-    tts: [qwen-audio-3.0-tts-plus]
 ```
 
-`models` 是上次配置成功时查询到的云端目录快照（上例仅演示结构），用于运行时校验所选模型所属能力。安装向导不使用这份快照生成菜单：每次先选择 provider、填写 Host/Key，再查询最新目录生成 ASR、LLM、TTS 选项；没有固定候选或本地回退。公开 provider 模板只包含连接字段。增加新的 provider 还需要在 `providers/` 中实现目录查询和调用适配；云端出现新模型不代表当前调用协议已经适配。
-
-向导根据所选 TTS 的官方音色清单列出系统音色，保留带空格的完整 ID。系统音色来自阿里云公开文档。Qwen-Audio 和 CosyVoice 的“查看我的复刻 / 设计音色”使用当前业务空间的 Key，列出与该模型匹配且已就绪的账号音色。只有同模型的旧音色会预选。更换模型后重新选择，或手动填写已有音色 ID，再验证并保存。
+已有配置中的 `asr`、`llm`、`tts` 字段及服务目录快照可保留。语音启动不依赖这些字段。`botbuddy simulate --text` 读取 `llm.model`，模板使用 `qianwen:qwen-plus`。如果保留了 `providers.yaml` 的 `models.llm` 目录，文本模型还需列在该目录里。
 
 手工修改后，重新启动语音会话生效。`*.example.yaml` 是公开模板，日常使用修改实际配置文件即可。真实 API Key 和登录数据不要提交到代码仓库或放进发布包。
 

@@ -8,14 +8,14 @@
 | --- | --- | --- |
 | 设计 | [架构设计](architecture.md) | 平台与技能分工、CLI 进程边界、选择这些设计的原因 |
 | 语音 | [原厂门控与 WAV 直传](voice-cutoff.md) | T1 / Q1 接口、百炼方言能力和真机验收 |
-| 设计 | [音频流程](audio-flow.md) | only_voice、原厂唤醒与状态、task 和独占游戏、IDLE、异常交接 |
+| 设计 | [音频流程](audio-flow.md) | 唤醒词、VAD、30 秒计时、独占技能交还和异常恢复 |
 | 代码 | [项目结构](project-structure.md) | 代码模块与仓库目录职责 |
 | 使用 | [安装部署](installation.md) | 环境、单板与双板、SSH、向导、启动退出 |
 | 使用 | [命令参考](commands.md) | 子命令与参数 |
 | 使用 | [配置说明](configuration.md) | 模型、环境变量、配置与日志路径 |
 | 使用 | [技能管理](skill-management.md) | 安装、替换、配置、启用、禁用、删除 |
 | 开发 | [技能运行协议](skill-protocol.md) | SKILL.md、CLI、task/exclusive、进程生命周期和资源 |
-| 开发 | [botboddy 多语言支持](multilingual-voice.md) | 从原厂唤醒到 BotBuddy 播报，粤语、阿拉伯语和保加利亚语的模型、音色与接入方法 |
+| 开发 | [botboddy 多语言支持](multilingual-voice.md) | 粤语示例、混合方言输入、输出参数与验证方法 |
 | 开发 | [安装向导协议](installation-protocol.md) | botbuddy.version、configure、路径和退出码 |
 | 维护 | [升级与兼容](upgrades.md) | 独立升级、失败恢复、坏包与不兼容技能隔离 |
 | 维护 | [打包发布](packaging.md) | 组合包、独立包、随包清单、正式发行要求 |

@@ -5,9 +5,8 @@
 | 命令 | 参数 | 用途 |
 | --- | --- | --- |
 | `botbuddy --version` | 无 | 显示平台版本 |
-| `botbuddy onboard` | 可选 `--lang yue` | 机器人连接、模型配置、可选技能安装和配置。指定方言并完成模型配置后保存门控选项 |
-| `botbuddy start` | 可选 `--lang yue` | 本次启用门控，固定输出粤语。省略时读取 `voice.dialect`，两者都没有时沿用旧入口 |
-| `botbuddy start` | `--asr-model provider:model` | 仅用于旧入口，覆盖本次会话的 ASR。与门控不能同时使用 |
+| `botbuddy onboard` | 可选 `--lang yue` | 机器人连接、模型配置、可选技能安装和配置。完成模型配置后保存输出方言，初始为普通话 |
+| `botbuddy start` | 可选 `--lang yue` | 默认使用语音门控，`--lang` 只覆盖本次输出方言。省略时读取 `voice.dialect`，缺省为普通话 |
 | `botbuddy start` | `--sdk-bridge botbuddy\|namespaced\|native\|off` | SDK 桥接模式，默认 namespaced 保留 /primebuddy；botbuddy 使用 /botbuddy；native 会使用原厂命名空间，应理解冲突后使用 |
 | `botbuddy update` | `--check` | 只检查版本与兼容性，不安装 |
 | `botbuddy update` | `--version 版本号` | 指定正式目标版本，不执行降级 |
@@ -25,6 +24,6 @@
 
 技能安装、替换与配置的完整例子见[技能管理](skill-management.md)。删除技能及数据保留策略也在那里说明；打包脚本不是上述运行时 CLI，见[打包发布](packaging.md)。
 
-安装脚本支持 `source ./scripts/install.sh --no-onboard`，先完成安装，稍后用 `botbuddy onboard` 配置。启动后按 Ctrl+C 退出并等待原厂模式恢复。
+安装脚本支持 `source ./scripts/install.sh --no-onboard`，先完成安装，稍后用 `botbuddy onboard` 配置。启动后按 Ctrl+C 退出并检查 `VOICE_CUTOFF mask=63`。
 
 [返回文档导航](README.md) · [返回项目首页](../README.md)

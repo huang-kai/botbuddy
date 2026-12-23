@@ -9,7 +9,7 @@
 | `providers/` | 模型服务适配，当前接入千问 |
 | `core/` | 任务规划、执行、取消和资源协调 |
 | `skills/` | 技能发现、安装、配置和脚本执行 |
-| `integrations/primebot/` | T1/Q1 身份识别、框架自身语音和原厂 Agent 管理 |
+| `integrations/primebot/` | T1/Q1 身份识别、原厂语音门控、VAD 和媒体播放 |
 | `config/`、`tools/` | 配置、日志，以及安装、打包等工具 |
 
 语音运行需要机器人环境；技能编写、打包和大部分测试可以在电脑上完成。
