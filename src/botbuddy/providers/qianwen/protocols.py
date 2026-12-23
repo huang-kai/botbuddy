@@ -46,9 +46,11 @@ def accepts_speech(role, model, capabilities):
     return expected in capabilities
 
 
-def tts_request(model, voice, text):
+def tts_request(model, voice, text, language_hint='zh'):
     if speech_protocol('tts', model) == 'multimodal':
         return MULTIMODAL, {'model': model, 'input': {'text': text, 'voice': voice,
                                                      'language_type': 'Chinese'}}
-    return SYNTHESIZER, {'model': model, 'input': {'text': text, 'voice': voice, 'format': 'wav',
-                                                  'sample_rate': 24000, 'language_hints': ['zh']}}
+    options = {'text': text, 'voice': voice, 'format': 'wav', 'sample_rate': 24000}
+    if language_hint:
+        options['language_hints'] = [language_hint]
+    return SYNTHESIZER, {'model': model, 'input': options}

@@ -1,13 +1,12 @@
 """麦克风预检、语音端点检测及 ASR WAV 编码。"""
 from collections import deque
-import io
 import json
 from pathlib import Path
 import shlex
 import subprocess
-import wave
 
 from botbuddy.providers.errors import AsrError
+from botbuddy.voice.audio_format import vad_wav
 from botbuddy.config.models import load_model
 from botbuddy.integrations.primebot.robot_audio import require_robot, ssh_options
 
@@ -100,11 +99,7 @@ def encode_asr_wav(pcm, sample_rate=48000):
             raise AsrError('短句音频转换失败，未调用 ASR。')
         pcm = result.stdout
     # 原厂前端已经输出16kHz PCM，直接封装WAV，避免重复重采样。
-    output = io.BytesIO()
-    with wave.open(output, 'wb') as audio:
-        audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
-        audio.writeframes(pcm)
-    return output.getvalue()
+    return vad_wav(pcm)
 
 
 def native_preflight():

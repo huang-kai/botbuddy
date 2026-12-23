@@ -58,6 +58,47 @@ class CliTests(unittest.TestCase):
         self.assertEqual(serve.call_args.kwargs['sdk_bridge'], 'off')
         self.assertEqual(serve.call_args.args[1].asr_model, 'qwen-audio-3.1-asr-flash')
 
+    def test_start_uses_configured_dialect_and_one_time_override_without_asr(self):
+        from botbuddy.config.storage import config_path, write_config
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
+                patch('botbuddy.cli.commands.Registry', return_value=Mock(skills={})), \
+                patch('botbuddy.voice.session.serve') as serve:
+            path = config_path('config.yaml')
+            write_config(path, {'voice': {'dialect': 'yue'}})
+            before = path.read_bytes()
+            run(['start'])
+            self.assertEqual(serve.call_args.kwargs['dialect'], 'yue')
+            run(['start', '--lang', 'zh'])
+            self.assertEqual(serve.call_args.kwargs['dialect'], 'zh')
+            self.assertEqual(path.read_bytes(), before)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                run(['start', '--lang', 'yue', '--asr-model', 'old'])
+
+    def test_onboard_dialect_reuses_credentials_and_keeps_legacy_settings_without_asr(self):
+        from botbuddy.config.storage import config_path, read_config, write_config
+        ui = Mock()
+        ui.confirm.return_value = True
+        ui.ask.side_effect = lambda label, default, **options: default
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
+                patch('botbuddy.cli.wizard.Wizard', return_value=ui), \
+                patch('botbuddy.cli.onboarding.bundled_skills', return_value={}), \
+                patch('botbuddy.cli.onboarding.configure_model') as legacy, \
+                patch('urllib.request.build_opener') as cloud:
+            config, providers = config_path('config.yaml'), config_path('providers.yaml')
+            settings = {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture', 'models': {'asr': ['old']}}
+            write_config(providers, {'qianwen': settings})
+            write_config(config, {'asr': 'qianwen:old', 'voice': {'speech_cache_entries': 9}})
+            run(['onboard', '--lang', 'yue'])
+            self.assertEqual(read_config(config), {'asr': 'qianwen:old',
+                                                   'voice': {'dialect': 'yue', 'speech_cache_entries': 9}})
+            self.assertEqual(read_config(providers), {'qianwen': settings})
+            self.assertEqual(providers.stat().st_mode & 0o777, 0o600)
+            legacy.assert_not_called()
+            cloud.assert_not_called()
+            with patch('botbuddy.voice.speech_cache.SpeechCache') as cache, contextlib.redirect_stdout(io.StringIO()):
+                run(['tts', 'warmup'])
+                self.assertEqual(cache.call_args.kwargs['config']['language_hint'], 'zh-yue')
+
     def test_old_flags_and_unsafe_option_combinations_are_rejected_before_start(self):
         for args in (['--voice', '--live', '--allow-only-voice'],
                      ['start', '--live'], ['start', '--skills-dir', '/tmp/skills'],

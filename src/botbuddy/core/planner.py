@@ -37,10 +37,15 @@ ACTION_PROMISE = re.compile(
     r'(?:开始|继续)(?!(?:为你|帮你)?(?:介绍|解释|说明|回答|讲解|分析|讨论|举例)))')
 
 
+CANTONESE_ACTION = re.compile(
+    r'(?:^|[，,。！!；;\n])\s*我?(?:(?:已經|已经|而家|依家|即刻|就嚟)(?:幫你|帮你)?'
+    r'(?:[開开](?!始)|熄|閂|关|關|播放|啟動|启动|執行|执行)|(?:幫你|帮你)(?:開|开|熄|閂|关|關|播)咗)')
+
+
 def claims_action(reply):
     # 仅拦截明确的动作进度/承诺；能力介绍、操作说明和澄清问句仍可直接回复。
     for sentence in re.split(r'(?<=[。！？!?；;\n])', reply):
-        claim = ACTION_PROMISE.search(sentence)
+        claim = ACTION_PROMISE.search(sentence) or CANTONESE_ACTION.search(sentence)
         if claim is None:
             continue
         if (re.search(r'(?:可以吗|好吗|行吗|好不好)[？?]\s*$', sentence)
@@ -82,9 +87,10 @@ class AgentState:
 
 
 class Proposal(dict):
-    def __init__(self, value, state, call_id=None):
+    def __init__(self, value, state, call_id=None, *, control=''):
         super().__init__(value)
         self.state, self.call_id = state, call_id
+        self.control = control
 
 
 def tool_result(state, call_id, result):
@@ -92,11 +98,19 @@ def tool_result(state, call_id, result):
                            'content': json.dumps(result, ensure_ascii=False)})
 
 
-def advance(state, registry):
+def advance(state, registry, voice_commands=()):
     while state.calls < 12:
         state.context.checkpoint()
         state.calls += 1
-        message = chat(state.messages, TOOLS, state.config)
+        # 会话控制只接受本次录音的第一次判断，技能文件或执行结果不能确认任务。
+        direct = state.calls == 1 and bool(voice_commands)
+        tools = TOOLS
+        if direct:
+            tools = [*TOOLS, {'type': 'function', 'function': {
+                'name': 'voice_control', 'description': '只处理明确、独立的会话控制短句。无人声或纯噪声选无有效语音。',
+                'parameters': {'type': 'object', 'properties': {'words': {'type': 'string', 'enum': list(voice_commands)}},
+                               'required': ['words'], 'additionalProperties': False}}}]
+        message = chat(state.messages, tools, state.config)
         calls = message.get('tool_calls', [])
         if not calls:
             reply = message.get('content', '')
@@ -127,6 +141,10 @@ def advance(state, registry):
         function = call.get('function', {})
         args = json.loads(function.get('arguments', '{}'))
         name = function.get('name')
+        if direct and name == 'voice_control':
+            if not isinstance(args, dict) or set(args) != {'words'} or args['words'] not in voice_commands:
+                raise ValueError('无效的语音会话控制指令。')
+            return Proposal({'reply': '', 'tasks': []}, state, control=args['words'])
         state.messages.append({'role': 'assistant', 'content': message.get('content') or '', 'tool_calls': calls})
         if name == 'execute_tasks':
             if not isinstance(args, dict) or set(args) != {'tasks'} or not isinstance(args['tasks'], list) or not args['tasks']:
@@ -168,12 +186,28 @@ def advance(state, registry):
 def plan(text, registry, config=None, history=None, skill_context=None, context=None):
     if not isinstance(text, str) or not text.strip() or len(text) > 500:
         raise ValueError('请输入 1 至 500 字的指令')
-    messages = [{'role': 'system', 'content': SYSTEM + '\n可发现技能：\n' + json.dumps(registry.catalog(), ensure_ascii=False)}]
+    return _plan(SYSTEM, {'role': 'user', 'content': text}, registry, config, history, skill_context, context)
+
+
+def plan_audio(pcm, registry, config, history=None, skill_context=None, context=None, *, confirming=False):
+    from botbuddy.providers.qianwen.llm import audio_message
+    prompt = SYSTEM + f"""直接听取本轮录音并决定如何回复或调用技能。用户可以说不同语言或方言。
+全部口头回复必须使用自然的{config['dialect']}口语。技能 ID、参数、实体名称保持原样。
+没有有效人声或听到明确的退出助手命令时使用 voice_control。没听清只澄清，不执行任务。"""
+    commands = ('无有效语音', '退出助手', '退出语音助手')
+    if confirming:
+        prompt += '上一轮正在等待确认。只有用户单独明确说“确认”或“取消”时才用对应的 voice_control，不能推断同意。'
+        commands += ('确认', '取消')
+    return _plan(prompt, audio_message(pcm), registry, config, history, skill_context, context, commands)
+
+
+def _plan(prompt, user, registry, config, history, skill_context, context, voice_commands=()):
+    messages = [{'role': 'system', 'content': prompt + '\n可发现技能：\n' + json.dumps(registry.catalog(), ensure_ascii=False)}]
     if history:
         messages.extend(history[-6:])
-    messages.append({'role': 'user', 'content': text})
+    messages.append(user)
     return advance(AgentState(messages, config, context or Context(),
-                              skill_context if skill_context is not None else {}), registry)
+                              skill_context if skill_context is not None else {}), registry, voice_commands)
 
 
 def continue_plan(proposal, results, registry):

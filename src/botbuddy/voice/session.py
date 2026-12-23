@@ -2,9 +2,10 @@
 import logging
 import queue
 import time
+from contextlib import nullcontext
 
 from botbuddy.core.engine import execute, CleanupUnconfirmed, exclusive_interaction
-from botbuddy.core.planner import plan, continue_plan
+from botbuddy.core.planner import plan, plan_audio, continue_plan
 from botbuddy.core.grounding import vocabulary, confirmation_for, confirmation_answer
 from botbuddy.voice.speech_cache import SpeechCache, NETWORK_ERROR_PROMPT
 from botbuddy.providers.errors import ProviderNetworkError
@@ -14,31 +15,41 @@ logger = logging.getLogger(__name__)
 INTERACTION_RECOVERY_INTERVAL = 5.0
 
 
-def serve(registry, context, sdk_bridge='namespaced'):
+def serve(registry, context, sdk_bridge='namespaced', *, dialect=None):
     """由 start 进入自动识别的机器人语音会话；设备预检、互斥和模式恢复集中在此管理。"""
     from botbuddy.integrations.primebot.device import create_voice
     from botbuddy.voice.audio import AudioOutput
-    from botbuddy.integrations.primebot.native_agent import voice_only_agent
-    from botbuddy.providers import transcribe_wav
-    from botbuddy.config.models import load_model
     from botbuddy.config.runtime import private_runtime
     from botbuddy.integrations.primebot.robot_audio import audio_session, connect_soc0, check_cancel, AudioError
-    from botbuddy.integrations.primebot.speech_audio import encode_asr_wav
     from botbuddy.integrations.primebot.sdk_bridge import SdkBridge
 
     voice = create_voice()
     logger.info('ROBOT_VOICE %s %s', voice.device.series, voice.device.sku)
-    config = load_model('asr', context.asr_model)
-    llm_config = load_model('llm')
+    cutoff = dialect is not None
+    if cutoff:
+        from botbuddy.config.models import load_voice_models
+        from botbuddy.integrations.primebot.voice_cutoff import CutoffVoiceInput, cutoff_types
+        llm_config, tts_config = load_voice_models(dialect)
+        cutoff_types()
+    else:
+        from botbuddy.config.models import load_model
+        from botbuddy.integrations.primebot.native_agent import voice_only_agent
+        from botbuddy.integrations.primebot.speech_audio import encode_asr_wav
+        from botbuddy.providers import transcribe_wav
+        config = load_model('asr', context.asr_model)
+        llm_config = load_model('llm')
     context.runtime = private_runtime()
     context.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
     registry.prepare_voice(context)
     connect_soc0(context.runtime)
-    voice.preflight()
     skill_context = {}
-    vocabulary_words = vocabulary(skill_context)
-    logger.info('ASR_MODEL %s:%s VOCABULARY_COUNT %s', config['provider'], config['model'], len(vocabulary_words))
-    speech = SpeechCache(context.runtime / 'tts-cache')
+    if cutoff:
+        logger.info('VOICE_OMNI %s %s', llm_config['model'], llm_config['dialect'])
+        speech = SpeechCache(context.runtime / 'tts-cache', config=tts_config)
+    else:
+        voice.preflight()
+        logger.info('ASR_MODEL %s:%s VOCABULARY_COUNT %s', config['provider'], config['model'], len(vocabulary(skill_context)))
+        speech = SpeechCache(context.runtime / 'tts-cache')
     with audio_session(context.runtime) as robot:
         status = robot.check()
         required = {'play_service': '播放服务', 'stop_service': '停止播放服务',
@@ -81,10 +92,11 @@ def serve(registry, context, sdk_bridge='namespaced'):
             if network_notice:
                 last_network_notice = time.monotonic()
 
-        with voice_only_agent(context.runtime):
-            microphone = voice.microphone(context.runtime, robot)
+        with nullcontext() if cutoff else voice_only_agent(context.runtime):
+            microphone = (CutoffVoiceInput(context.runtime, robot) if cutoff
+                          else voice.microphone(context.runtime, robot))
             bridge = None if sdk_bridge == 'off' else SdkBridge(
-                robot.node, sdk_bridge,
+                robot.node, sdk_bridge, tts_only=cutoff,
                 available=lambda: microphone.phase in ('listening', 'waiting')
                 and microphone.buffer is None and microphone.events.empty())
             history = []
@@ -104,6 +116,8 @@ def serve(registry, context, sdk_bridge='namespaced'):
                     raise
                 except Exception as error:
                     check_cancel()
+                    if cutoff and microphone.error:
+                        raise microphone.error
                     registry.check_resources(context, {'speaker'})
                     audio_output.ensure_idle()
                     logger.error('RECOVERY_PROMPT_FAILED %s', type(error).__name__)
@@ -119,7 +133,7 @@ def serve(registry, context, sdk_bridge='namespaced'):
                 microphone.check_health()
                 if microphone.error:
                     raise microphone.error
-                if bridge and bridge.publisher is not None:
+                if bridge and bridge.service is not None:
                     bridge.check()
 
             def cleanup_checkpoint():
@@ -170,10 +184,11 @@ def serve(registry, context, sdk_bridge='namespaced'):
                     # 冲突在启动、每次请求和运行中检查，无需固定暂停发现。
                     bridge.start()
                     logger.info('SDK_BRIDGE %s %s', bridge.topic, bridge.service_name)
-                try:
-                    speak('BotBuddy 已启动，你想做什么？')
-                except ProviderNetworkError:
-                    speak(NETWORK_ERROR_PROMPT)
+                if not cutoff:
+                    try:
+                        speak('BotBuddy 已启动，你想做什么？')
+                    except ProviderNetworkError:
+                        speak(NETWORK_ERROR_PROMPT)
                 microphone.wait_for_listening(microphone.generation)
                 logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING startup')
                 while True:
@@ -198,7 +213,8 @@ def serve(registry, context, sdk_bridge='namespaced'):
                     if kind == 'timeout':
                         history.clear()
                         pending_plan = None
-                        microphone.wait_for_listening(generation)
+                        if not cutoff:
+                            microphone.wait_for_listening(generation)
                         logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING %s', audio or 'silence')
                         continue
                     if kind == 'native_listening':
@@ -214,27 +230,34 @@ def serve(registry, context, sdk_bridge='namespaced'):
                     turn_started = time.monotonic()
                     logger.info('VOICE_PROCESSING')
                     try:
-                        vocabulary_words = vocabulary(skill_context)
-                        with measure('ASR识别'):
-                            text = transcribe_wav(encode_asr_wav(audio, sample_rate=16000), config,
-                                                  vocabulary=vocabulary_words)
+                        proposal = None
+                        if cutoff:
+                            with measure('WAV 直传与规划'):
+                                proposal = plan_audio(audio, registry, llm_config, history, skill_context, context=context,
+                                                      confirming=pending_plan is not None)
+                            text = proposal.control
+                        else:
+                            with measure('ASR识别'):
+                                text = transcribe_wav(encode_asr_wav(audio, sample_rate=16000), config,
+                                                      vocabulary=vocabulary(skill_context))
                         check_cancel()
-                        if not text.strip():
-                            logger.info('ASR_NO_SPEECH')
+                        if (cutoff and text == '无有效语音') or (not cutoff and not text.strip()):
+                            logger.info('VOICE_NO_SPEECH' if cutoff else 'ASR_NO_SPEECH')
                             # 空识别不进入规划、不发声，也不为噪声重新续满30秒。
                             microphone.listen(generation, reset_deadline=False)
                             continue
-                        logger.info('ASR %s', text)
-                        if bridge:
-                            bridge.publish_asr(text)
+                        if not cutoff:
+                            logger.info('ASR %s', text)
+                            if bridge:
+                                bridge.publish_asr(text)
                         if text.strip('。！？!? ') in {'退出助手', '退出语音助手'}:
-                            speak('语音助手已退出。')
+                            speak('语音助手退出咗喇。' if dialect == 'yue' else '语音助手已退出。')
                             return
                         answer = confirmation_answer(text)
                         if pending_plan is not None and answer is False:
                             pending_plan = None
                             history.clear()
-                            ask('已取消，请重新告诉我你的要求。', generation)
+                            ask('取消咗喇，你想我做啲咩？' if dialect == 'yue' else '已取消，请重新告诉我你的要求。', generation)
                             continue
                         confirmed = pending_plan is not None and answer is True
                         if confirmed:
@@ -242,15 +265,19 @@ def serve(registry, context, sdk_bridge='namespaced'):
                         else:
                             pending_plan = None
                             check_cancel()
-                            with measure('LLM计划'):
-                                proposal = plan(text, registry, llm_config, history, skill_context, context=context)
+                            if proposal is None:
+                                with measure('LLM计划'):
+                                    proposal = plan(text, registry, llm_config, history, skill_context, context=context)
                         logger.info('PLAN_READY_SECONDS %s', round(time.monotonic() - turn_started, 3))
                         executed = False
                         while proposal['tasks']:
                             if not confirmed:
-                                instruction = (next(message['content'] for message in reversed(proposal.state.messages)
-                                                    if message['role'] == 'user') if hasattr(proposal, 'state') else text)
-                                question = confirmation_for(proposal, registry, instruction, skill_context)
+                                # 没有独立转写时不拿模型拟定的目标充当用户原话，交由技能保守询问。
+                                instruction = '' if cutoff else text
+                                if not cutoff and hasattr(proposal, 'state'):
+                                    instruction = next(message['content'] for message in reversed(proposal.state.messages)
+                                                       if message['role'] == 'user')
+                                question = confirmation_for(proposal, registry, instruction, skill_context, dialect=dialect)
                                 if question:
                                     pending_plan = proposal
                                     history.clear()
@@ -290,12 +317,15 @@ def serve(registry, context, sdk_bridge='namespaced'):
                             continue
                         if executed:
                             # 任务结束且资源核验通过后，以一条新提问交还宿主监听。
-                            ask('接下来，你还想让我帮你做些什么呢？', generation)
+                            if cutoff and microphone.window_expired():
+                                microphone.wait_for_listening(generation)
+                            else:
+                                ask('仲想我帮你做啲咩？' if dialect == 'yue' else '接下来，你还想让我帮你做些什么呢？', generation)
                         else:
-                            history.extend([{'role': 'user', 'content': text},
+                            history.extend([{'role': 'user', 'content': text or '（上一轮语音）'},
                                             {'role': 'assistant', 'content': proposal['reply']}])
                             history = history[-6:]
-                            ask(proposal['reply'] or '请告诉我你想做什么。', generation)
+                            ask(proposal['reply'] or ('你想我做啲咩？' if dialect == 'yue' else '请告诉我你想做什么。'), generation)
                     except CleanupUnconfirmed:
                         logger.error('VOICE_CLEANUP_UNCONFIRMED 已停止接收新任务，设备资源释放未确认。')
                         raise
@@ -312,6 +342,8 @@ def serve(registry, context, sdk_bridge='namespaced'):
                         recover_prompt(NETWORK_ERROR_PROMPT, generation)
                     except Exception as error:
                         check_cancel()
+                        if cutoff and microphone.error:
+                            raise microphone.error
                         # execute 已等待本轮清理；先确认资源可用，再解除本轮取消，允许恢复播报。
                         registry.check_resources(context, {'speaker'})
                         audio_output.ensure_idle()
@@ -322,10 +354,11 @@ def serve(registry, context, sdk_bridge='namespaced'):
                         history.clear()
                         pending_plan = None
                         microphone.idle(generation)
-                        recover_prompt('本轮未能完整完成，执行结果请以实际状态为准。请重新告诉我你的要求。', generation)
+                        recover_prompt('今次未完成，请核对实际情况，再讲一次你嘅要求。' if dialect == 'yue' else
+                                       '本轮未能完整完成，执行结果请以实际状态为准。请重新告诉我你的要求。', generation)
                     logger.info('TURN_SECONDS %s', round(time.monotonic() - turn_started, 3))
                     if microphone.phase == 'listening':
-                        logger.info('VOICE_WINDOW_OPEN 30s · 等待原厂 VAD 音频')
+                        logger.info('VOICE_WINDOW_OPEN %.1fs · 等待原厂 VAD 音频', max(0, microphone.deadline - time.monotonic()))
             finally:
                 context.cancelled.set()
                 try:

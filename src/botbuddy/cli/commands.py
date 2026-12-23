@@ -9,7 +9,8 @@ import sys
 from botbuddy import __version__
 from botbuddy.core.engine import Context, execute
 from botbuddy.skills.registry import Registry
-from botbuddy.config.storage import SetupError, skill_config
+from botbuddy.config.storage import SetupError, load_app_config, skill_config
+from botbuddy.providers.qianwen import DIALECTS
 
 logger = logging.getLogger(__name__)
 
@@ -19,17 +20,22 @@ def dispatch_command(argv=None):
         epilog='日常使用：botbuddy start；首次配置：botbuddy onboard；查看子命令参数：<命令> --help')
     parser.add_argument('--version', action='version', version='BotBuddy ' + __version__)
     commands = parser.add_subparsers(dest='command', metavar='命令')
-    commands.add_parser('onboard', help='配置机器人连接、模型服务和随包技能')
+    setup = commands.add_parser('onboard', help='配置机器人连接、模型服务和随包技能')
+    setup.add_argument('--lang', choices=DIALECTS, help='配置百炼 WAV 直传，保存固定输出方言')
     update = commands.add_parser('update', help='检查并升级官方框架及已安装技能，保留配置和登录数据')
     update_mode = update.add_mutually_exclusive_group()
     update_mode.add_argument('--check', action='store_true', help='只检查版本和兼容性，不更改安装')
     update_mode.add_argument('--recover', action='store_true', help='恢复未完成升级，不联网')
     update.add_argument('--version', help='目标正式版本，例如 1.1.0；默认官方最新正式 Release')
     start = commands.add_parser('start', help='启动平台，自动识别 T1/Q1 语音入口',
-        description='启动 T1/Q1 平台会话并执行已启用技能。接管原厂 Agent 为 only_voice 并重启，Ctrl+C 退出时恢复原模式。')
+        description='指定 --lang 或 voice.dialect 后使用原厂门控并覆盖全局规则，退出时请求全开和空规则。'
+                    '两项都没有时沿用 only_voice 并重启原厂 Agent。')
+    start.add_argument('--lang', choices=DIALECTS, help='固定输出方言，覆盖本次 voice.dialect。' +
+                       '、'.join(code + ' ' + name for code, (name, _) in DIALECTS.items()))
     start.add_argument('--sdk-bridge', choices=('botbuddy', 'namespaced', 'native', 'off'), default='namespaced',
-        help='ROS ASR/TTS 兼容入口：botbuddy 使用 /botbuddy；namespaced 保留 /primebuddy（兼容默认）；native 使用原厂名称，冲突则退出；off 关闭')
-    start.add_argument('--asr-model', help='仅覆盖本次会话的 ASR provider:model；不指定时读取 config.yaml，失败不自动回退')
+        help='门控只提供 TTS，旧入口提供 ASR 和 TTS。botbuddy 使用 /botbuddy，namespaced 保留 /primebuddy（默认），'
+             'native 使用原厂名称，冲突则退出。off 关闭桥接')
+    start.add_argument('--asr-model', help='仅在旧入口覆盖本次会话的 ASR provider:model，不能与门控同时使用')
     simulate = commands.add_parser('simulate', help='开发模拟：校验计划或 Agent 工具循环',
         description='--plan 不调用 LLM；--text 使用云端 Agent。模拟不执行固定脚本或设备控制。')
     simulate.add_argument('--skills-dir', type=Path, help='开发技能集合目录；不指定时使用已安装、已就绪且已启用的技能')
@@ -67,10 +73,19 @@ def dispatch_command(argv=None):
         return
     from botbuddy.tools.update import require_no_update
     require_no_update()
+    if args.command in ('start', 'onboard', 'tts'):
+        voice = load_app_config()['voice']
+        if not isinstance(voice, dict):
+            raise SetupError('voice 须为键值对象。')
+        dialect = getattr(args, 'lang', None) or voice.get('dialect')
+        if (dialect is not None or 'dialect' in voice) and (not isinstance(dialect, str) or dialect not in DIALECTS):
+            raise SetupError('不支持的 voice.dialect，可选 ' + '、'.join(DIALECTS))
+        if args.command == 'start' and dialect is not None and args.asr_model is not None:
+            parser.error('语音门控直接发送 WAV，不能同时指定 --asr-model。')
     if args.command == 'onboard':
         from botbuddy.cli.onboarding import onboard
         from botbuddy.cli.wizard import Wizard
-        onboard(Wizard())
+        onboard(Wizard(), dialect=dialect)
         return
     if args.command == 'skill':
         manage_skill(args)
@@ -78,7 +93,9 @@ def dispatch_command(argv=None):
     if args.command == 'tts':
         from botbuddy.voice.speech_cache import SpeechCache, COMMON_PROMPTS
         from botbuddy.config.runtime import private_runtime
-        speech = SpeechCache(private_runtime() / 'tts-cache')
+        from botbuddy.config.models import load_voice_models
+        config = load_voice_models(dialect)[1] if dialect else None
+        speech = SpeechCache(private_runtime() / 'tts-cache', config=config)
         for text in dict.fromkeys([*COMMON_PROMPTS, *args.text]):
             speech.prepare(text)
         print('TTS_WARMUP_READY')
@@ -92,9 +109,12 @@ def dispatch_command(argv=None):
     if args.command == 'start':
         from botbuddy.voice.session import serve
         context.asr_model = args.asr_model
-        logger.info('启动 T1/Q1 平台：预检通过后接管原厂 Agent 为 only_voice 并重启；Ctrl+C 退出并恢复原模式。')
+        if dialect is not None:
+            logger.info('T1/Q1 门控，WAV 直传，固定输出%s。将覆盖全局规则，退出时请求全链路和空规则。', DIALECTS[dialect][0])
+        else:
+            logger.info('启动 T1/Q1 平台：预检通过后接管原厂 Agent 为 only_voice 并重启；Ctrl+C 退出并恢复原模式。')
         try:
-            serve(registry, context, sdk_bridge=args.sdk_bridge)
+            serve(registry, context, sdk_bridge=args.sdk_bridge, dialect=dialect)
         finally:
             registry.close()
         return

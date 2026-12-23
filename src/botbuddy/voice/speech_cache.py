@@ -20,14 +20,18 @@ NETWORK_ERROR_PROMPT = '网络连接出现了问题，请重新连接网络。'
 
 
 class SpeechCache:
-    def __init__(self, directory, synthesize=None, identity=None, limit=DEFAULTS['speech_cache_entries']):
+    def __init__(self, directory, synthesize=None, identity=None, limit=DEFAULTS['speech_cache_entries'], *, config=None):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, mode=0o700, exist_ok=True)
         if synthesize is None:
             from botbuddy.config.models import load_model
-            config = load_model('tts')
+            if config is None:
+                config = load_model('tts')
             synthesize = lambda text: synthesize_wav(text, config)
-            identity = json.dumps([config['provider'], config['model'], config['endpoint'], config.get('voice'), 'pcm16-24k-v1'])
+            fields = [config['provider'], config['model'], config['endpoint'], config.get('voice'), 'pcm16-24k-v1']
+            if config.get('language_hint'):
+                fields.append(config['language_hint'])
+            identity = json.dumps(fields)
         self.synthesize, self.identity, self.limit = synthesize, identity or IDENTITY, limit
 
     def prepare(self, text):

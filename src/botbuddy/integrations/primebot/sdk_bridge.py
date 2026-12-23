@@ -16,16 +16,20 @@ ENDPOINTS = {
 }
 
 
-def sdk_types():
+def sdk_types(*, tts_only=False):
     try:
-        from aimdk_msgs.msg import AsrResult, CommonState
+        from aimdk_msgs.msg import CommonState
         from aimdk_msgs.srv import PlayTts
         # 检查实际安装的生成类型，不复制或覆盖机器人上的消息包。
-        asr, request, response = AsrResult(), PlayTts.Request(), PlayTts.Response()
-        for name in ('stamp', 'frame_id', 'sequence', 'meas_stamp'):
-            getattr(asr.header, name)
-        for name in ('text', 'event_id', 'is_final', 'confidence', 'language'):
-            getattr(asr, name)
+        AsrResult = None
+        if not tts_only:
+            from aimdk_msgs.msg import AsrResult
+            asr = AsrResult()
+            for name in ('stamp', 'frame_id', 'sequence', 'meas_stamp'):
+                getattr(asr.header, name)
+            for name in ('text', 'event_id', 'is_final', 'confidence', 'language'):
+                getattr(asr, name)
+        request, response = PlayTts.Request(), PlayTts.Response()
         request.header.header.stamp
         for name in ('text', 'priority_weight', 'domain', 'trace_id'):
             getattr(request.tts_req, name)
@@ -49,10 +53,12 @@ def sdk_types():
 
 
 class SdkBridge:
-    def __init__(self, node, mode, available=lambda: True):
+    def __init__(self, node, mode, available=lambda: True, *, tts_only=False):
         self.node, self.available = node, available
         self.topic, self.service_name = ENDPOINTS[mode]
-        self.asr_type, self.tts_type, self.state = sdk_types()
+        self.asr_type, self.tts_type, self.state = sdk_types(tts_only=tts_only)
+        if tts_only:
+            self.topic = None
         self.publisher = self.service = None
         self.pending = None
         self.busy = True
@@ -67,8 +73,8 @@ class SdkBridge:
             return
         own = (self.node.get_name(), self.node.get_namespace())
         try:
-            occupied = any((info.node_name, info.node_namespace) != own
-                           for info in self.node.get_publishers_info_by_topic(self.topic))
+            occupied = self.topic is not None and any((info.node_name, info.node_namespace) != own
+                                                       for info in self.node.get_publishers_info_by_topic(self.topic))
             for name, namespace in self.node.get_node_names_and_namespaces():
                 if (name, namespace) != own:
                     services = self.node.get_service_names_and_types_by_node(name, namespace)
@@ -83,14 +89,15 @@ class SdkBridge:
     def start(self):
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
         self.check(force=True)
-        # RELIABLE 发布者兼容 SDK 的 sensor_data 订阅和默认可靠订阅；不重放旧指令。
-        qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
-                         durability=DurabilityPolicy.VOLATILE)
-        self.publisher = self.node.create_publisher(self.asr_type, self.topic, qos)
+        if self.topic is not None:
+            # RELIABLE 发布者兼容 SDK 的 sensor_data 订阅和默认可靠订阅；不重放旧指令。
+            qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.VOLATILE)
+            self.publisher = self.node.create_publisher(self.asr_type, self.topic, qos)
         self.service = self.node.create_service(self.tts_type, self.service_name, self.on_tts)
 
     def publish_asr(self, text):
-        if not text.strip():
+        if self.topic is None or not text.strip():
             return
         self.check(force=True)
         message = self.asr_type()

@@ -97,6 +97,14 @@ def resolve_model(role, config, providers, reference=None):
     return get_provider(provider).build_config(role, model, settings, {key: value for key, value in options.items() if key != 'model'})
 
 
+def load_voice_models(dialect):
+    from botbuddy.providers.qianwen import voice_models
+    settings = read_config(config_path('providers.yaml')).get('qianwen', {})
+    if not settings:
+        raise SetupError(f'未配置百炼连接，请运行 botbuddy onboard --lang {dialect}。')
+    return voice_models(settings, dialect)
+
+
 def load_model(role='asr', override=None):
     migrate_model_config()
     config = load_app_config()
@@ -135,6 +143,21 @@ def discover_models(ui, provider, settings):
         raise SetupError(f'云端目录查询失败（HTTP {error.code}），请核对 Host、Key、业务空间与权限后重试。') from None
     except (OSError, ValueError, http.client.HTTPException):
         raise SetupError('云端目录查询失败，请核对网络和 Host 后重试；可使用控制台的北京业务空间域名。') from None
+
+
+def configure_voice_models(ui, dialect):
+    from botbuddy.providers.qianwen import configure, voice_models
+    config, providers = config_path('config.yaml'), config_path('providers.yaml')
+    app, services = read_config(config), read_config(providers)
+    settings = services.setdefault('qianwen', {})
+    if not isinstance(settings, dict):
+        raise SetupError('千问配置须为键值对象。')
+    settings.update(configure(ui, settings))
+    llm, tts = voice_models(settings, dialect)
+    app.setdefault('voice', {})['dialect'] = dialect
+    write_config(providers, services)
+    write_config(config, app)
+    ui.info(f"已保存 {llm['model']} 和 {tts['model']} 的连接配置，固定输出{llm['dialect']}。未调用云端验证。")
 
 
 def configure_model(ui):

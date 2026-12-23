@@ -33,6 +33,10 @@ class AudioError(SetupError):
     pass
 
 
+class AudioRequestRejected(AudioError):
+    """服务明确拒绝了请求，区别于超时后结果未知。"""
+
+
 def check_cancel():
     if CANCEL.is_set():
         raise AudioError('连接关闭或收到退出信号。')
@@ -233,9 +237,12 @@ class RobotAudio:
                 raise AudioError('音频请求超时，执行结果未知；未重发。')
         result = future.result()
         header = getattr(result, 'response', getattr(result, 'header', None))
-        accepted = header is not None and successful(header)
-        if not accepted:
-            raise AudioError('音频服务返回失败状态。')
+        if header is None:
+            raise AudioError('音频服务未返回有效响应头，执行结果未知。')
+        if not successful(header):
+            if header.status.value == 2:  # CommonState.FAILURE
+                raise AudioRequestRejected('音频服务返回失败状态。')
+            raise AudioError('音频服务未确认成功，执行结果未知。')
         return result
 
     def check(self):

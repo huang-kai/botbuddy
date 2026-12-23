@@ -3,7 +3,7 @@ import re
 import subprocess
 import zipfile
 
-from botbuddy.config.models import configure_model
+from botbuddy.config.models import configure_model, configure_voice_models
 from botbuddy.config.storage import SetupError, application_directory, parse_config
 from botbuddy.skills.metadata import parse_skill_document
 from botbuddy.skills.manager import install, configure, load_skill_records, discover_skill_records
@@ -40,7 +40,7 @@ def bundled_skills():
     return bundles
 
 
-def configure_robot(ui):
+def configure_robot(ui, *, cutoff=False):
     from botbuddy.integrations.primebot.ssh_setup import local_identity, setup_voice_ssh
     try:
         identity = local_identity()
@@ -55,6 +55,9 @@ def configure_robot(ui):
             ui.info('使用本板原厂语音服务，无需配置跨板 SSH。')
         else:
             setup_voice_ssh(host, identity, ui.info)
+        if cutoff:
+            ui.info('启动时检查原厂语音门控服务与唤醒、VAD 话题。')
+            return
         state = agent_rpc(private_runtime(), 'state')
         ui.info('✓ 原厂 Agent 状态查询通过：' + str(state['status']))
         if not str(state['status']).startswith('Running('):
@@ -66,14 +69,17 @@ def configure_robot(ui):
                          + '。已保留安装文件，运行 botbuddy onboard 可继续配置。') from None
 
 
-def onboard(ui):
+def onboard(ui, *, dialect=None):
     from botbuddy import __version__
     ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 技能配置')
     ui.info('方向键移动，空格多选，回车确认；Ctrl+C 可取消并保留已完成步骤。')
-    configure_robot(ui)
+    configure_robot(ui, cutoff=dialect is not None)
     ui.header('1 / 2 · 模型服务')
     if ui.confirm('配置模型服务？', default=True):
-        configure_model(ui)
+        if dialect is not None:
+            configure_voice_models(ui, dialect)
+        else:
+            configure_model(ui)
     ui.header('2 / 2 · 安装与配置技能', '技能自行提供配置步骤，使用相同的交互界面')
     index = load_skill_records()
     actual = discover_skill_records()

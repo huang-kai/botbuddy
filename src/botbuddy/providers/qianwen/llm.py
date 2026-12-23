@@ -1,15 +1,29 @@
-"""千问文本与工具调用协议；不负责执行工具或重试业务。"""
+"""千问文本、WAV 与工具调用协议。"""
+import base64
 import http.client
 import json
 import urllib.error
 import urllib.request
 from botbuddy.providers.errors import ProviderNetworkError, is_network_error
 from botbuddy.providers.http import NoRedirect
+from botbuddy.voice.audio_format import vad_wav
+
+OMNI_MODEL = 'qwen3.8-omni-flash'
+
+
+def audio_message(pcm):
+    data = base64.b64encode(vad_wav(pcm)).decode('ascii')
+    return {'role': 'user', 'content': [{'type': 'input_audio', 'input_audio': {
+        'data': 'data:audio/wav;base64,' + data, 'format': 'wav'}}]}
 
 
 def request_message(messages, config, tools=None):
     body = {'model': config['model'], 'messages': messages, 'stream': False,
-            'enable_thinking': False, 'temperature': 0, 'max_tokens': 2000}
+            'temperature': 0, 'max_tokens': 2000}
+    if config['model'] == OMNI_MODEL:
+        body['reasoning_effort'] = 'none'
+    else:
+        body['enable_thinking'] = False
     if tools is None:
         body['response_format'] = {'type': 'json_object'}
     else:

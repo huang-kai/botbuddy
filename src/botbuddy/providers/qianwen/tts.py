@@ -71,7 +71,7 @@ def synthesize_wav(text, config=None):
             raise TtsNetworkError(str(error)) from None
         except realtime.RealtimeError as error:
             raise TtsError(str(error)) from None
-    _, body = tts_request(config['model'], config['voice'], text)
+    _, body = tts_request(config['model'], config['voice'], text, config.get('language_hint', 'zh'))
     request = urllib.request.Request(config['endpoint'], data=json.dumps(body).encode(), method='POST',
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + config['api_key']})
     opener = urllib.request.build_opener(NoRedirect)

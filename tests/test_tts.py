@@ -14,16 +14,19 @@ from botbuddy.voice.speech_cache import SpeechCache, NETWORK_ERROR_PROMPT
 from botbuddy.voice.audio_format import validate_wav
 
 
+def tts_fixture():
+    output = io.BytesIO()
+    with wave.open(output, 'wb') as audio:
+        audio.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
+        audio.writeframes(b'\0\0' * 240)
+    return output.getvalue(), {'output': {'finish_reason': 'stop', 'audio': {
+        'url': 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/pre/test.wav?signature=test'}}}
+
+
 class TtsTests(unittest.TestCase):
     def setUp(self):
         self.config = build_config('tts', 'qwen-audio-3.0-tts-plus', {'api_host': 'demo.cn-beijing.maas.aliyuncs.com', 'api_key': 'test-only'})
-        output = io.BytesIO()
-        with wave.open(output, 'wb') as audio:
-            audio.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
-            audio.writeframes(b'\0\0' * 240)
-        self.wav = output.getvalue()
-        self.result = {'output': {'finish_reason': 'stop', 'audio': {
-            'url': 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/pre/test.wav?signature=test'}}}
+        self.wav, self.result = tts_fixture()
 
     def opener(self, result=None, audio=None):
         return Mock(open=Mock(side_effect=[
@@ -45,6 +48,30 @@ class TtsTests(unittest.TestCase):
                 'format': 'wav', 'sample_rate': 24000, 'language_hints': ['zh']}})
         self.assertTrue(download.full_url.startswith('https://dashscope-result-bj.'))
         self.assertIsNone(download.get_header('Authorization'))
+
+    def test_fixed_cantonese_uses_matching_synthesis_hint_and_separate_cache(self):
+        from botbuddy.providers.qianwen import voice_models
+        settings = {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture'}
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for dialect, hint in [('zh', None), ('yue', 'zh-yue'), ('sh', 'zh-sh'), ('ne', 'zh-ne'),
+                                  ('cq', 'zh-cq'), ('sx', 'zh-sx'), ('yn', 'zh-yn'),
+                                  ('nb', 'zh-nb'), ('gs', 'zh-gs')]:
+                llm, tts = voice_models(settings, dialect)
+                self.assertEqual(llm['model'], 'qwen3.8-omni-flash')
+                opener = self.opener()
+                with patch('urllib.request.build_opener', return_value=opener):
+                    paths.append(SpeechCache(directory, config=tts).prepare('你好'))
+                body = json.loads(opener.open.call_args_list[0].args[0].data)
+                self.assertEqual(body['model'], 'qwen-audio-3.1-tts-flash')
+                if hint:
+                    self.assertEqual(body['input']['language_hints'], [hint])
+                else:
+                    self.assertNotIn('language_hints', body['input'])
+                self.assertEqual(body['input']['voice'], 'longanlingxin_v3.1')
+            self.assertEqual(len(set(paths)), len(paths))
+        with self.assertRaisesRegex(ValueError, '方言'):
+            voice_models(settings, 'unknown')
 
     def test_31_plus_uses_versioned_voice_with_existing_30_default(self):
         for options in (None, {'tts_voice': 'longanlingxin'}):

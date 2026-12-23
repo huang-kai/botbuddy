@@ -1,9 +1,19 @@
-"""框架提示音的统一 WAV 契约：24kHz 单声道 PCM16。"""
+"""原厂 VAD 输入 16 kHz，提示音输出 24 kHz，均为单声道 PCM16。"""
 import io
 import wave
 from botbuddy.providers.errors import TtsError
 
 MAX_BYTES = 8 * 1024 * 1024
+
+
+def vad_wav(pcm):
+    if not pcm or len(pcm) % 2:
+        raise ValueError('VAD 音频须为非空 PCM16。')
+    output = io.BytesIO()
+    with wave.open(output, 'wb') as audio:
+        audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        audio.writeframes(pcm)
+    return output.getvalue()
 
 
 def validate_wav(data):

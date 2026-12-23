@@ -4,6 +4,26 @@ from functools import lru_cache
 from .protocols import MULTIMODAL, SYNTHESIZER, speech_protocol
 from botbuddy.config.storage import SetupError
 
+# 仅列出 longanlingxin_v3.1 在 3.1 Flash 下明确支持的方言。普通话无需提示。
+DIALECTS = {
+    'zh': ('普通话', None), 'yue': ('粤语', 'zh-yue'), 'sh': ('上海话', 'zh-sh'),
+    'ne': ('东北话', 'zh-ne'), 'cq': ('重庆话', 'zh-cq'), 'sx': ('陕西话', 'zh-sx'),
+    'yn': ('云南话', 'zh-yn'), 'nb': ('宁波话', 'zh-nb'), 'gs': ('甘肃话', 'zh-gs'),
+}
+
+
+def voice_models(settings, dialect):
+    """语音直传只使用支持 WAV 和工具调用的模型，合成使用同一业务空间。"""
+    from .llm import OMNI_MODEL
+    if not isinstance(settings, dict):
+        raise SetupError('千问配置须为键值对象。')
+    if not isinstance(dialect, str) or dialect not in DIALECTS:
+        raise SetupError('不支持的输出方言，可选 ' + '、'.join(DIALECTS))
+    name, hint = DIALECTS[dialect]
+    llm = build_config('llm', OMNI_MODEL, settings)
+    tts = build_config('tts', 'qwen-audio-3.1-tts-flash', settings, {'tts_voice': 'longanlingxin_v3.1'})
+    return dict(llm, dialect=name), dict(tts, language_hint=hint)
+
 
 @lru_cache(maxsize=1)
 def _legacy_voice():

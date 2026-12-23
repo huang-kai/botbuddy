@@ -291,6 +291,15 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(SetupError, '字段不匹配'):
                 sdk_types()
 
+    def test_cutoff_serves_tts_without_loading_or_publishing_asr(self):
+        with patch.dict(sys.modules, {'aimdk_msgs.msg': NS(CommonState=self.state)}):
+            bridge = SdkBridge(self.node, 'namespaced', tts_only=True)
+            self.addCleanup(bridge.close)
+            bridge.start()
+        self.node.get_publishers_info_by_topic.assert_not_called()
+        self.node.create_publisher.assert_not_called()
+        self.node.create_service.assert_called_once_with(self.tts, '/primebuddy/PlayTts', bridge.on_tts)
+
     def test_asr_typed_final_unique_id_sequence_and_no_fake_confidence(self):
         self.bridge.start()
         self.bridge.publish_asr('')
