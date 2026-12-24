@@ -3,8 +3,10 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from botbuddy.config.storage import SetupError
 from botbuddy.core.engine import Context, validate_plan, exclusive_interaction
 from botbuddy.providers import chat
+from botbuddy.providers.http import planning_connection
 
 SYSTEM = '''你是 BotBuddy 机器人应用 Agent，使用已发现的 Agent Skills 完成用户请求。
 目录只有名称、描述和位置。先通过 read_skill_file 读取选中技能的 SKILL.md，遵循其中步骤；
@@ -99,6 +101,32 @@ def tool_result(state, call_id, result):
                            'content': json.dumps(result, ensure_ascii=False)})
 
 
+def _voice_skill(state, registry, skill, document):
+    # 只向模型暴露动作字段，不发送宿主的命令、预检和确认模板。
+    actions = {}
+    for key, action in document['actions'].items():
+        actions[key] = {k: v for k, v in action.items()
+                        if k in ('parameters', 'description', 'resources', 'interaction')}
+        actions[key]['required'] = [k for k, v in action['parameters'].items() if 'default' not in v]
+    result = dict(document, actions=actions)
+    reference = 'references/buddy.md'
+    if f'({reference})' in document['instructions']:
+        try:
+            result[reference] = registry.read_file(skill, reference)['content']
+        except (SetupError, OSError, UnicodeError):
+            # 可选参考不可读时仍允许按原流程请求文件，不能放宽路径和大小限制。
+            pass
+    if registry.skills[skill].get('adapter', {}).get('context'):
+        # snapshots 也供确认阶段使用，不能把上句的清单带进新请求。
+        if skill not in state.loaded:
+            state.context.checkpoint()
+            state.snapshots.pop(skill, None)
+            state.snapshots.update(registry.planning_context(state.context, skill))
+        if skill in state.snapshots:
+            result['context'] = state.snapshots[skill]
+    return result
+
+
 def advance(state, registry, voice_commands=()):
     while state.calls < 12:
         state.context.checkpoint()
@@ -179,16 +207,9 @@ def advance(state, registry, voice_commands=()):
                 raise ValueError('先读取 SKILL.md，再读取参考文件。')
             result = registry.read_file(skill, args['path'])
             if args['path'] == 'SKILL.md':
-                state.loaded.add(skill)
                 if voice_commands:
-                    # CLI 模板里的 request_text 等由宿主提供，不能作为模型动作参数。
-                    actions = {}
-                    for key, action in result['actions'].items():
-                        fields = action['parameters']
-                        actions[key] = {k: v for k, v in action.items()
-                                        if k in ('parameters', 'description', 'resources', 'interaction')}
-                        actions[key]['required'] = [k for k, v in fields.items() if 'default' not in v]
-                    result = dict(result, actions=actions)
+                    result = _voice_skill(state, registry, skill, result)
+                state.loaded.add(skill)
         else:
             if skill not in state.loaded:
                 raise ValueError('先读取 SKILL.md，再查询技能上下文。')
@@ -214,6 +235,7 @@ CONTROL_EXAMPLES = {
 }
 
 
+@planning_connection()
 def plan_audio(pcm, registry, config, history=None, skill_context=None, context=None, *, confirming=False):
     from botbuddy.providers.qianwen.llm import audio_message
     confirm, cancel, leave = CONTROL_EXAMPLES.get(config.get('language'), ('确认', '取消', '退出助手'))
@@ -232,7 +254,9 @@ def plan_audio(pcm, registry, config, history=None, skill_context=None, context=
     prompt = SYSTEM + f"""直接听本轮录音，优先按{config['dialect']}理解，允许不同语言、方言和外语专名混说。
 全部口头回复必须使用自然的{config['dialect']}口语。技能 ID、参数字段、清单中的实体名称保持原样。
 只用 read_skill_file 返回的 actions 键作为 action，不能照抄 CLI 命令。没有 script 动作就禁止调用脚本。
-上下文只用 get_skill_context 获取。预检、确认和执行由宿主负责，不自行拼装命令、路径或配置。
+读取 SKILL.md 时随附的 references/buddy.md 和 context 已完成参考文件读取和只读查询，不重复请求。
+仅当用户明确要求执行且资料齐全时直接提交 execute_tasks。缺少必要上下文才用 get_skill_context，目标不明先询问。
+预检、确认和执行由宿主负责，不自行拼装命令、路径或配置。
 execute_tasks 的 args 只能填所选动作 parameters 中的字段。required 字段全部必填，
 包括本次不适用的字符串字段，用空字符串占位。必需的目标不明确时先询问用户，不能猜测。
 注意否定和自我纠正。禁止做某事时口头回应，不执行该动作或反向动作。没听清只澄清，不执行任务。

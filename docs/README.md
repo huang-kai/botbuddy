@@ -17,6 +17,7 @@
 | 开发 | [技能运行协议](skill-protocol.md) | SKILL.md、CLI、task/exclusive、进程生命周期和资源 |
 | 开发 | [botboddy 多语言支持](multilingual-voice.md) | 粤语、外语、混合输入与固定输出 |
 | 验证 | [三种语言的语音实测](voice-eval.md) | 合成语音直传百炼，分别检查意图、Skill、参数和控制短句 |
+| 验证 | [语音规划优化对照](voice-planning.md) | 同批 39 条 WAV 的规划耗时、连接次数、参数和误触发检查 |
 | 开发 | [安装向导协议](installation-protocol.md) | botbuddy.version、configure、路径和退出码 |
 | 维护 | [升级与兼容](upgrades.md) | 独立升级、失败恢复、坏包与不兼容技能隔离 |
 | 维护 | [打包发布](packaging.md) | 组合包、独立包、随包清单、正式发行要求 |

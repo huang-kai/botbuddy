@@ -5,7 +5,7 @@ import json
 import urllib.error
 import urllib.request
 from botbuddy.providers.errors import ProviderNetworkError, is_network_error
-from botbuddy.providers.http import NoRedirect
+from botbuddy.providers.http import open_model_request
 from botbuddy.voice.audio_format import vad_wav
 
 OMNI_MODEL = 'qwen3.8-omni-flash'
@@ -32,8 +32,10 @@ def request_message(messages, config, tools=None):
         data=json.dumps(body).encode(), headers={'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + config['api_key']})
     try:
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
+        with open_model_request(request) as response:
             raw = response.read(65537)
+            if len(raw) <= 65536 and isinstance(response, http.client.HTTPResponse) and response.length:
+                raise http.client.IncompleteRead(raw, response.length)
     except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
         if is_network_error(error):
             raise ProviderNetworkError('LLM 网络连接失败或超时。') from None
