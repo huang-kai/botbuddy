@@ -21,7 +21,7 @@ from botbuddy.config.compatibility import load_release, release_url
 def add_tree(archive, source, prefix, exclude=()):
     """以相对路径收集源码和资源，拒绝符号链接，跳过 Python 缓存。"""
     for path in sorted(source.rglob('*')):
-        if path.relative_to(source).parts[0] in exclude:
+        if path.name == '.DS_Store' or path.relative_to(source).parts[0] in exclude:
             continue
         if path.is_symlink():
             raise ValueError('发布源码不能包含符号链接')
