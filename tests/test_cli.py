@@ -47,7 +47,7 @@ class CliTests(unittest.TestCase):
         args = serve.call_args.args
         self.assertIs(args[0], registry)
         self.assertFalse(args[1].simulate)
-        self.assertEqual(serve.call_args.kwargs['sdk_bridge'], 'namespaced')
+        self.assertEqual(serve.call_args.kwargs['sdk_bridge'], 'botbuddy')
         self.assertEqual(serve.call_args.kwargs['dialect'], 'zh')
         self.assertIn('普通话', '\n'.join(output.output))
         self.assertIn('退出', '\n'.join(output.output))

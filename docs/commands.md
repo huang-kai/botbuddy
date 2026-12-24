@@ -7,7 +7,7 @@
 | `botbuddy --version` | 无 | 显示平台版本 |
 | `botbuddy onboard` | 可选 `--lang yue` | 依次配置连接、交互语言和技能。传参直接保存语言，省略时可在向导中选，初始为普通话 |
 | `botbuddy start` | 可选 `--lang yue` | 默认使用语音门控，`--lang` 临时指定首选输入语言和固定回复语言。省略时读取 `voice.dialect`，缺省为普通话 |
-| `botbuddy start` | `--sdk-bridge botbuddy\|namespaced\|native\|off` | SDK 桥接模式，默认 namespaced 保留 /primebuddy；botbuddy 使用 /botbuddy；native 会使用原厂命名空间，应理解冲突后使用 |
+| `botbuddy start` | `--sdk-bridge botbuddy\|native\|off` | 默认提供 `/botbuddy/PlayTts`。`native` 使用原厂服务名，冲突时停止启动。`off` 关闭桥接 |
 | `botbuddy update` | `--check` | 只检查版本与兼容性，不安装 |
 | `botbuddy update` | `--version 版本号` | 指定正式目标版本，不执行降级 |
 | `botbuddy update` | `--recover` | 本地恢复未完成升级，不联网；与 --check 互斥 |

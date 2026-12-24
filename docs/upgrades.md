@@ -1,7 +1,5 @@
 # 更新框架与技能
 
-从 PrimeBuddy 升级请先阅读[更名迁移说明](name-migration.md)，继续沿用原安装目录和配置。
-
 先按 Ctrl+C 退出正在运行的 BotBuddy，确认语音门控恢复全开，再在实际安装 Buddy 的板上执行：
 
 ```bash

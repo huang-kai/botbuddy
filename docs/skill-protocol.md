@@ -2,7 +2,7 @@
 
 一个 skill 最少只需要一个 `SKILL.md`。它告诉框架：这个技能叫什么、什么时候使用，以及如何完成任务。需要执行业务操作时再加脚本，需要第三方库时再加依赖。
 
-可以复制技能仓库的 [通用模板](https://github.com/huang-kai/primeskills/blob/main/templates/my-skill/SKILL.md)，并参考 [编写指南](https://github.com/huang-kai/primeskills/blob/main/templates/README.md)。目录采用常见的 `SKILL.md` 加可选 `scripts/`、`references/`、`assets/`；已有程序也可以保留自己的 `main.py`、`src/` 结构。
+在 `BotSkills` 仓库中，可以从 `templates/my-skill/SKILL.md` 复制通用模板，编写指南见 `templates/README.md`。目录采用常见的 `SKILL.md` 加可选 `scripts/`、`references/`、`assets/`；已有程序也可以保留自己的 `main.py`、`src/` 结构。
 
 普通 Agent 先看到名称、简短 `description` 和位置，选中后读取完整正文，再按需读参考资料。摘要简短是为了控制发现成本，正文仍需写清使用步骤、例子、结果校验和失败处理。不要求每个技能实现 `run(context)` 等宿主函数。
 

@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 INTERACTION_RECOVERY_INTERVAL = 5.0
 
 
-def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
+def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
     """从 start 进入语音会话，管理设备预检、收音、确认、任务交接和退出恢复。"""
     from botbuddy.integrations.primebot.device import detect_device
     from botbuddy.integrations.primebot.voice_cutoff import CutoffVoiceInput, cutoff_types

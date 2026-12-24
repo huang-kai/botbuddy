@@ -10,6 +10,7 @@ import tempfile
 
 
 def sync_directory(path):
+    """将目录项变更同步到磁盘。"""
     fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -18,6 +19,7 @@ def sync_directory(path):
 
 
 def save(path, data):
+    """先持久化新日志，再原子替换原有的事务日志。"""
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, 'w') as stream:
@@ -31,6 +33,7 @@ def save(path, data):
 
 
 def move(source, target):
+    """原子移动暂存文件或目录，并同步两端的父目录。"""
     target.parent.mkdir(parents=True, exist_ok=True)
     os.replace(source, target)
     sync_directory(source.parent)
@@ -38,7 +41,7 @@ def move(source, target):
 
 
 def backup_file(source, target):
-    # 普通文件保持原位置可读，再原子替换；升级命令入口不会暂时消失。
+    """复制并持久化原文件，在替换前保持原路径可用。"""
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=target.parent)
     os.close(fd)
@@ -52,6 +55,7 @@ def backup_file(source, target):
 
 
 def remove(path):
+    """清理事务中的文件或目录。"""
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
     else:
@@ -59,9 +63,10 @@ def remove(path):
 
 
 def target_path(home, name):
+    """只允许升级事务替换框架文件、受管技能和指定的配置文件。"""
     path = PurePosixPath(name)
     allowed = {'main.py', 'README.md', 'CHANGELOG.md', 'LICENSE', 'requirements.txt',
-               'release.json', 'src', 'resource', 'scripts', 'docs', '_deps', 'bin/botbuddy', 'bin/primebuddy', 'bin/env.sh',
+               'release.json', 'src', 'resource', 'scripts', 'docs', '_deps', 'bin/botbuddy', 'bin/env.sh',
                'cfg/config.example.yaml', 'cfg/providers.example.yaml', 'cfg/skill-adapters.example.yaml',
                'cfg/pkg.yaml', 'cfg/skills.yaml', 'cfg/config.yaml', 'cfg/providers.yaml'}
     if (name not in allowed and not (len(path.parts) == 2 and path.parts[0] == 'skills'
@@ -76,6 +81,7 @@ def target_path(home, name):
 
 
 def read_transaction(home):
+    """校验事务阶段、条目状态与路径，只接受允许恢复的目标。"""
     directory = home / '.update'
     if directory.is_symlink():
         raise ValueError('升级目录不能是符号链接。')
@@ -100,6 +106,7 @@ def read_transaction(home):
 
 
 def finish(home):
+    """清除已结束的事务日志和暂存目录，保留独立执行器。"""
     directory = home / '.update'
     for name in ('new', 'old'):
         remove(directory / name)
@@ -109,6 +116,7 @@ def finish(home):
 
 
 def recover(home):
+    """根据日志回退未完成的替换，已完成的事务只清理暂存文件。"""
     journal, data = read_transaction(home)
     if data['phase'] == 'complete':
         finish(home)
@@ -140,6 +148,7 @@ def recover(home):
 
 
 def apply(home):
+    """逐项记录备份与替换进度，出错时立即尝试回退。"""
     journal, data = read_transaction(home)
     if data['phase'] != 'applying' or any(entry['state'] != 'pending' for entry in data['entries']):
         raise ValueError('存在未完成升级，请先恢复原版本。')
@@ -169,6 +178,7 @@ def apply(home):
 
 
 def main():
+    """解析独立升级命令，使用执行器锁避免并发提交和恢复。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--recover', action='store_true')
     parser.add_argument('home', type=Path)
@@ -189,6 +199,7 @@ def main():
 
 
 def run(home, recovering):
+    """正常升级沿用安装锁，单独恢复时重新获取安装锁。"""
     if recovering:
         # 正常 apply 的父进程持有安装锁；独立恢复入口自行加锁。
         with (home / 'install.lock').open('a') as lock:

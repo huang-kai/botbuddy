@@ -19,7 +19,7 @@ END = '# <<< BotBuddy PATH <<<'
 
 
 def write_atomic(path, content, mode=None):
-    # 生成文件原子替换；若原位置是链接，不能沿链接覆盖其他应用文件。
+    """原子替换生成的文件，避免沿符号链接覆盖其他文件。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     permissions = mode if mode is not None else (path.stat().st_mode & 0o777 if path.exists() else 0o644)
     fd, name = tempfile.mkstemp(prefix='.botbuddy-', dir=path.parent)
@@ -33,6 +33,7 @@ def write_atomic(path, content, mode=None):
 
 
 def configure_shell(environment):
+    """更新当前用户的 BotBuddy PATH 段，保留其他 shell 设置。"""
     shell_home = Path.home()
     if Path(os.environ.get('SHELL', '/bin/bash')).name == 'zsh':
         shell_home = Path(os.environ.get('ZDOTDIR', shell_home)).expanduser()
@@ -49,14 +50,12 @@ def configure_shell(environment):
         path = path.resolve() if path.is_symlink() else path
         original = path.read_text() if path.exists() else ''
         # 重复安装或切换目录只留一份 PATH 入口，不覆盖用户其他设置。
-        text = pattern.sub('', original)
-        legacy = re.escape('# >>> PrimeBuddy PATH >>>') + r'.*?' + re.escape('# <<< PrimeBuddy PATH <<<') + r'\n?'
-        text = re.sub(legacy, '', text, flags=re.S).rstrip('\n')
+        text = pattern.sub('', original).rstrip('\n')
         write_atomic(path, (text + '\n' if text else '') + block)
 
 
 def prepare_dependencies(source):
-    # 校验安装目标与系统依赖，不能误用下载目录或其他应用的 PYTHONPATH。
+    """只检查安装目录和系统提供的依赖，缺失时安装到 _deps。"""
     environment = dict(os.environ, PYTHONPATH=str(source / '_deps'))
     check = [sys.executable, '-c', 'import yaml, websockets; from websockets.sync.client import connect; '
              'assert callable(yaml.safe_dump) and websockets.__version__ == "15.0.1"']
@@ -74,6 +73,7 @@ def prepare_dependencies(source):
 
 
 def prepare_logs(directory):
+    """创建当前用户可写的私有日志目录，权限不足时请求管理员协助。"""
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         if os.access(directory, os.W_OK):
@@ -89,7 +89,7 @@ def prepare_logs(directory):
 
 
 def stage_application(source, stage):
-    # 只复制框架文件；即使从已安装目录升级，也不复制私有配置和技能数据。
+    """暂存框架文件并返回替换清单，排除私有配置和技能数据。"""
     names = ['main.py', 'README.md', 'CHANGELOG.md', 'release.json', 'requirements.txt', 'src', 'resource', 'scripts',
              'cfg/config.example.yaml', 'cfg/providers.example.yaml', 'cfg/skill-adapters.example.yaml']
     if (source / 'LICENSE').exists():
@@ -115,6 +115,7 @@ def stage_application(source, stage):
 
 
 def replace_application(stage, home, names):
+    """按清单替换框架文件，安装过程出错时恢复原文件。"""
     previous = stage.parent / 'previous'
     changed = []
     try:
@@ -146,11 +147,10 @@ def replace_application(stage, home, names):
 
 
 def stage_launcher(stage, home):
-    # 恢复入口不导入应用源码，也不依赖机器人 ROS 环境。
+    """生成 botbuddy 和 PATH 脚本，确保升级中断时仍能独立恢复。"""
     quoted_home = shlex.quote(str(home))
     python = shlex.quote(sys.executable)
     content = '#!/bin/bash\nexport BOTBUDDY_HOME=' + quoted_home + '\n'
-    content += 'export PRIMEBUDDY_HOME="$BOTBUDDY_HOME"\n'
     content += ('if [ -f "$BOTBUDDY_HOME/.update/transaction.json" ]; then\n'
                 '  if [ "$#" -eq 2 ] && [ "$1" = update ] && [ "$2" = --recover ]; then\n'
                 '    exec ' + python + ' "$BOTBUDDY_HOME/.update/runner.py" --recover "$BOTBUDDY_HOME"\n'
@@ -161,14 +161,14 @@ def stage_launcher(stage, home):
     content += 'export PYTHONPATH=' + shlex.quote(str(home / 'src') + os.pathsep + str(home / '_deps')) + '"${PYTHONPATH:+:$PYTHONPATH}"\n'
     content += 'exec ' + python + ' ' + shlex.quote(str(home / 'main.py')) + ' "$@"\n'
     write_atomic(stage / 'bin/botbuddy', content, 0o755)
-    write_atomic(stage / 'bin/primebuddy', content, 0o755)
     quoted = shlex.quote(str(home / 'bin'))
     write_atomic(stage / 'bin/env.sh', f'# BotBuddy 命令路径，可重复加载\ncase ":$PATH:" in\n'
                  f'  *:{quoted}:*) ;;\n  *) export PATH={quoted}:"$PATH" ;;\nesac\n')
-    return ['bin/botbuddy', 'bin/primebuddy', 'bin/env.sh']
+    return ['bin/botbuddy', 'bin/env.sh']
 
 
 def install(home):
+    """检查安装环境并加锁，在统一目录安装框架和命令入口。"""
     if sys.version_info < (3, 10):
         raise RuntimeError('需要 Python 3.10 或更高版本。')
     if sys.prefix != sys.base_prefix:
@@ -232,9 +232,10 @@ def install(home):
 
 
 def main():
+    """解析安装选项，确定目标板并在首次安装后按需运行向导。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--home', type=Path, default=None,
-                        help='统一应用目录，含源码、bin、skills 和配置；新安装默认 ~/.botbuddy，已有安装沿用 ~/.primebuddy')
+                        help='统一应用目录，含源码、bin、skills 和配置，默认 ~/.botbuddy')
     parser.add_argument('--no-onboard', action='store_true', help='仅注册命令，稍后执行 botbuddy onboard')
     parser.add_argument('--shell-env-file', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()

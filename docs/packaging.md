@@ -18,10 +18,10 @@ python3 src/botbuddy/tools/build_release.py --framework
 python3 src/botbuddy/tools/build_release.py --skill ../BotSkills/diangetai
 ```
 
-普通话 Beta 测试包只带易来。以下命令假设配套分支的技能工作区在相邻的 `BotSkills-voice-cutoff-omni` 目录，使用其他目录时替换路径即可。
+打包普通话灯控 Beta 前，先确认易来技能在 `cfg/pkg.yaml` 的 `botbuddy` 下声明了 CLI 适配，并提供独立的 `cfg/slots.yaml`。下面以相邻的 `BotSkills` 目录为例。
 
 ```bash
-python3 src/botbuddy/tools/build_release.py --framework --skill ../BotSkills-voice-cutoff-omni/yeelight
+python3 src/botbuddy/tools/build_release.py --framework --skill ../BotSkills/yeelight
 ```
 
 开发包每指定一次 `--skill` 就附带一个技能。包内 `release.json` 的 `bundled_skills` 只列这次实际附带的官方技能，兼容范围仍以仓库的发行清单为准。`--release` 继续使用正式发行的版本和组合要求。测试包沿用源码版本号，不能据此判断是否包含 Beta。解压后请核对 `resource/bundled/` 下的易来 RPK 是否包含 `cfg/slots.yaml`。

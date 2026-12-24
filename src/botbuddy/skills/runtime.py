@@ -14,6 +14,7 @@ from botbuddy.skills.processes import run_process, process_cleanup_confirmed
 
 
 def script_command(root, relative, arguments):
+    """校验技能脚本和参数，按扩展名选择解释器。"""
     path = resolve_skill_file(root, relative)
     if (not isinstance(arguments, list) or len(arguments) > 64
             or any(not isinstance(arg, str) or len(arg) > 1000 or '\x00' in arg for arg in arguments)):
@@ -25,6 +26,7 @@ def script_command(root, relative, arguments):
 
 
 def skill_environment(root, name):
+    """为技能子进程准备模块搜索路径、应用目录和该技能的私有路径。"""
     environment = dict(os.environ)
     sources = [application_directory() / 'src', application_directory() / '_deps',
                Path(root) / '_deps', Path(root) / 'src']
@@ -32,12 +34,11 @@ def skill_environment(root, name):
     environment['BOTBUDDY_HOME'] = str(get_data_directory())
     environment['BOTBUDDY_SKILL_DATA'] = str(skill_data(name))
     environment['BOTBUDDY_SKILL_CONFIG'] = str(config_path('config.yaml', skill=name))
-    for name in ('HOME', 'SKILL_DATA', 'SKILL_CONFIG'):
-        environment['PRIMEBUDDY_' + name] = environment['BOTBUDDY_' + name]
     return environment
 
 
 def _runtime(context):
+    """返回本次执行使用的私有运行目录。"""
     if context.runtime is not None:
         return private_dir(context.runtime)
     from botbuddy.config.runtime import runtime_directory
@@ -45,6 +46,7 @@ def _runtime(context):
 
 
 def _process(skill, command, context, timeout=600, *, cleanup=False, stop_grace=None):
+    """监督子进程执行，清理状态不明时记录受影响的资源和执行编号。"""
     options = {'stop_grace': stop_grace} if stop_grace is not None else {}
     execution_id = None
     try:
@@ -75,10 +77,12 @@ def _process(skill, command, context, timeout=600, *, cleanup=False, stop_grace=
 
 
 def _finished(process):
+    """仅在正常退出且确认清理后判定命令成功。"""
     return process['status'] == 'exited' and process['returncode'] == 0 and process['cleanup_confirmed']
 
 
 def _json_output(process):
+    """从标准输出读取 JSON 对象，其他格式返回空值。"""
     try:
         value = json.loads(process['stdout'])
     except ValueError:
@@ -87,6 +91,7 @@ def _json_output(process):
 
 
 def _result(process):
+    """综合退出码、清理状态和技能输出生成执行结果。"""
     if not process['cleanup_confirmed']:
         return {'status': 'failed', 'message': '技能进程清理未确认，相关资源已隔离。', 'cleanup_confirmed': False}
     value = _json_output(process)
@@ -111,6 +116,7 @@ def _result(process):
 
 
 def run_script(skill, args, context):
+    """执行固定脚本，模拟模式只检查命令与取消状态。"""
     command = script_command(skill['root'], args['path'], args['arguments'])
     context.checkpoint()
     if context.simulate:
@@ -121,31 +127,35 @@ def run_script(skill, args, context):
 class SkillRuntime:
     """宿主适配器；不会在 Buddy 进程内导入技能模块。"""
     def __init__(self, skill):
+        """保存技能定义，初始化动作描述缓存和清理状态。"""
         self.skill = skill
         self.adapter = skill.get('adapter', {})
         self.descriptions = {}
         self._cleanup_confirmation = False
 
     def take_cleanup_confirmation(self):
-        # 仅供刚结束的独占任务交还宿主，不能作为后续任务的长期状态缓存。
+        """一次性取走刚结束的独占任务的清理结果。"""
         confirmed = self._cleanup_confirmation
         self._cleanup_confirmation = False
         return confirmed
 
     def close(self):
-        # 每次子进程执行自行清理，没有跨任务复用的业务 Python 客户端。
+        """满足宿主的关闭接口，子进程在每次调用结束时已单独清理。"""
         pass
 
     def _values(self, context, args=None):
+        """合并动作参数与宿主管理的配置、数据和运行目录。"""
         return dict(args or {}, config=str(config_path('config.yaml', skill=self.skill['name'])),
                     data=str(skill_data(self.skill['name'])),
                     runtime=str(private_dir(_runtime(context) / self.skill['name'])))
 
     def _command(self, template, context, args=None):
+        """展开适配器命令模板，生成经过校验的脚本参数列表。"""
         path, arguments = command_arguments(template, self._values(context, args))
         return script_command(self.skill['root'], path, arguments)
 
     def _query(self, template, context, args=None, *, cleanup=False):
+        """执行查询或清理命令，要求成功退出并返回 JSON 对象。"""
         process = _process(self.skill, self._command(template, context, args), context, 30, cleanup=cleanup)
         if not _finished(process):
             raise SetupError('技能只读查询或清理命令未完成。')
@@ -155,6 +165,7 @@ class SkillRuntime:
         return result
 
     def _native(self, operation, context=None, action=None, args=None, **extra):
+        """通过临时请求和结果文件在独立进程中调用 Python 技能入口。"""
         if not self.skill.get('entrypoint'):
             return None
         if context is None:
@@ -181,6 +192,7 @@ class SkillRuntime:
             return result['value']
 
     def validate(self, action, args):
+        """按技能入口类型校验脚本、模板参数或原生动作。"""
         if action == 'script':
             script_command(self.skill['root'], args['path'], args['arguments'])
         elif self.adapter:
@@ -191,6 +203,7 @@ class SkillRuntime:
             self._native('validate', action=action, args=args)
 
     def _isolate(self, context):
+        """记录尚未确认释放的技能资源，阻止后续任务占用。"""
         try:
             marker = Path(self._values(context)['runtime']) / 'cleanup-unconfirmed.json'
             if not marker.exists():
@@ -202,6 +215,7 @@ class SkillRuntime:
             raise CleanupUnconfirmed('设备清理未确认，且无法保存隔离记录。') from None
 
     def _verify(self, context, *, recover=False):
+        """核对进程和设备的清理状态，按需尝试恢复并再次检查。"""
         from botbuddy.core.engine import CleanupUnconfirmed
         marker = Path(self._values(context)['runtime']) / 'cleanup-unconfirmed.json'
         if marker.exists():
@@ -233,6 +247,7 @@ class SkillRuntime:
         marker.unlink(missing_ok=True)
 
     def preflight(self, action, args, context):
+        """执行前检查独占交互条件、资源状态和动作预检结果。"""
         self._cleanup_confirmation = False
         from botbuddy.core.engine import CleanupUnconfirmed
         if (self.skill['actions'][action].get('interaction') == 'exclusive'
@@ -258,6 +273,7 @@ class SkillRuntime:
             self._native('preflight', context, action, args)
 
     def describe(self, action, args):
+        """获取供用户确认或播报的动作说明。"""
         if action == 'script':
             return '正在执行' + self.skill['name'] + '技能'
         if self.adapter:
@@ -267,11 +283,13 @@ class SkillRuntime:
         return self._native('describe', action=action, args=args) or '正在执行' + self.skill['name']
 
     def planning_context(self, context):
+        """读取技能向规划模型提供的当前状态。"""
         if self.adapter.get('context'):
             return self._query(self.adapter['context'], context)
         return self._native('planning_context', context)
 
     def confirmation(self, action, args, text, snapshot):
+        """查询需要用户确认的问题，并保存本次动作的描述。"""
         if self.adapter:
             template = self.skill['actions'][action].get('confirmation')
             if not template:
@@ -284,6 +302,7 @@ class SkillRuntime:
         return self._native('confirmation', action=action, args=args, text=text, snapshot=snapshot)
 
     def run(self, action, args, context):
+        """执行动作并记录交还状态，发生异常时恢复或隔离硬件资源。"""
         from botbuddy.core.engine import CleanupUnconfirmed
         self._cleanup_confirmation = False
         try:
@@ -301,10 +320,12 @@ class SkillRuntime:
             raise
 
     def _uses_hardware(self, action):
+        """判断动作是否声明了扬声器或机器人资源。"""
         return any(resource == 'speaker' or resource.startswith(('speaker.', 'robot.'))
                    for resource in self.skill['actions'][action]['resources'])
 
     def _run(self, action, args, context):
+        """按技能入口调用动作，返回前检查实际执行后的资源状态。"""
         if action == 'script':
             result = run_script(self.skill, args, context)
         elif self.adapter:

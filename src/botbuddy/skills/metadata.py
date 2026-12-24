@@ -8,11 +8,13 @@ MAX_DOCUMENT = 65536
 
 
 def validate_interaction(action):
+    """校验动作可选的独占交互声明。"""
     if 'interaction' in action and action['interaction'] != 'exclusive':
         raise SetupError('interaction 仅支持 exclusive；普通动作不声明该字段。')
 
 
 def parse_skill_document(content, path):
+    """校验 SKILL.md 头部的名称和描述，分开返回元数据和正文。"""
     if len(content.encode('utf-8')) > MAX_DOCUMENT:
         raise SetupError('技能说明超过 64 KiB：' + str(path))
     lines = content.removeprefix('\ufeff').splitlines()
@@ -34,6 +36,7 @@ def parse_skill_document(content, path):
 
 
 def resolve_skill_file(root, relative):
+    """解析技能内的相对路径，拒绝缺失文件和指向包外的链接。"""
     root = Path(root)
     if (not isinstance(relative, str) or not relative or '\\' in relative
             or Path(relative).is_absolute() or '..' in Path(relative).parts
@@ -46,6 +49,7 @@ def resolve_skill_file(root, relative):
 
 
 def load_skill_metadata(root):
+    """读取技能说明和包清单，校验可选的 botbuddy 适配声明。"""
     root = Path(root)
     try:
         path = resolve_skill_file(root, 'SKILL.md')
@@ -62,9 +66,7 @@ def load_skill_metadata(root):
         version = package.get('version', extra.get('version', '0.0.0'))
         if not isinstance(version, str) or not re.fullmatch(r'\d+\.\d+\.\d+', version):
             raise SetupError('技能 version 须为三段数字；不声明时使用 0.0.0。')
-        if 'botbuddy' in package and 'primebuddy' in package and package['botbuddy'] != package['primebuddy']:
-            raise SetupError('botbuddy 与旧 primebuddy 适配配置冲突，请只保留一份。')
-        options = package.get('botbuddy', package.get('primebuddy', {}))
+        options = package.get('botbuddy', {})
         if not isinstance(options, dict):
             raise SetupError('botbuddy 可选适配须为键值对象。')
         protocol = options.get('version')

@@ -1,4 +1,4 @@
-"""T1/Q1 音频互斥与 SDK 兼容入口。"""
+"""T1/Q1 音频互斥和 SDK 播报服务。"""
 import fcntl
 from pathlib import Path
 import tempfile
@@ -100,7 +100,7 @@ class BridgeTests(unittest.TestCase):
         self.node.get_namespace.return_value = '/'
         self.node.get_node_names_and_namespaces.return_value = [('botbuddy_test', '/')]
         self.node.get_clock.return_value.now.return_value = NS(to_msg=lambda: NS(sec=123, nanosec=0), nanoseconds=123)
-        self.bridge = SdkBridge(self.node, 'namespaced')
+        self.bridge = SdkBridge(self.node, 'botbuddy')
         self.addCleanup(self.bridge.close)
 
     def request(self, text='你好'):
@@ -124,7 +124,7 @@ class BridgeTests(unittest.TestCase):
         self.bridge.start()
         self.node.get_publishers_info_by_topic.assert_not_called()
         self.node.create_publisher.assert_not_called()
-        self.node.create_service.assert_called_once_with(self.tts, '/primebuddy/PlayTts', self.bridge.on_tts)
+        self.node.create_service.assert_called_once_with(self.tts, '/botbuddy/PlayTts', self.bridge.on_tts)
 
     def test_accepted_is_not_completed_and_only_one_request_can_wait(self):
         self.bridge.busy = False
@@ -155,6 +155,7 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(self.submit().tts_resp.is_success)
 
     def test_all_modes_refuse_existing_tts_servers(self):
+        self.assertEqual(set(ENDPOINTS), {'botbuddy', 'native'})
         for mode, service in ENDPOINTS.items():
             bridge = SdkBridge(self.node, mode)
             self.node.get_node_names_and_namespaces.return_value = [('factory', '/')]

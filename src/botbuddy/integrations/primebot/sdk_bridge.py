@@ -8,8 +8,6 @@ from botbuddy.providers.errors import ProviderNetworkError
 logger = logging.getLogger(__name__)
 
 ENDPOINTS = {
-    # 保留旧选项的通信协议，避免已有 ROS 客户端失联。
-    'namespaced': '/primebuddy/PlayTts',
     'botbuddy': '/botbuddy/PlayTts',
     'native': '/aimdk_5Fmsgs/srv/PlayTts',
 }
@@ -71,7 +69,7 @@ class SdkBridge:
                     services = self.node.get_service_names_and_types_by_node(name, namespace)
                     occupied |= any(service == self.service_name for service, _ in services)
             if occupied:
-                raise SetupError('SDK 语音入口已被其他节点占用。请使用 --sdk-bridge namespaced 并重映射旧客户端；不要同时启动同名服务。')
+                raise SetupError('SDK 播报服务已被其他节点占用。请检查同名服务，或用 --sdk-bridge off 关闭桥接。')
         except Exception as error:
             self.error = error if isinstance(error, SetupError) else SetupError('无法确认 SDK 语音入口是否空闲，请检查 ROS 图后重试。')
             raise self.error from None

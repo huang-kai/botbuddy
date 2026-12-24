@@ -1,7 +1,5 @@
 # 文档目录
 
-- [BotBuddy / BotSkills 更名迁移](name-migration.md)：旧命令、数据目录、配置和安装兼容。
-
 新用户从[项目首页](../README.md)完成快速部署，再按需要阅读：
 
 | 分类 | 文档 | 内容 |

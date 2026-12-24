@@ -45,8 +45,7 @@ stateDiagram-v2
 
 | 启动选项 | `aimdk_msgs/srv/PlayTts` 服务 |
 | --- | --- |
-| 省略或 `--sdk-bridge namespaced` | `/primebuddy/PlayTts` |
-| `--sdk-bridge botbuddy` | `/botbuddy/PlayTts` |
+| 省略或 `--sdk-bridge botbuddy` | `/botbuddy/PlayTts` |
 | `--sdk-bridge native` | `/aimdk_5Fmsgs/srv/PlayTts`，同名服务冲突会报错 |
 | `--sdk-bridge off` | 不提供 |
 

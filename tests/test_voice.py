@@ -246,7 +246,7 @@ class DialogueTests(unittest.TestCase):
             else:
                 messages = iter(agent_messages)
                 planner = stack.enter_context(patch('botbuddy.core.planner.chat', side_effect=lambda *args: next(messages)))
-            serve(registry, Context(simulate=simulate), sdk_bridge='namespaced' if bridge else 'off')
+            serve(registry, Context(simulate=simulate), sdk_bridge='botbuddy' if bridge else 'off')
             return trace, planner.call_args_list
 
     def test_playback_checkpoints_do_not_wait_on_the_host_executor(self):

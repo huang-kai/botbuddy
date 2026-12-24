@@ -24,6 +24,7 @@ print(json.dumps({name: (root / name).read_text().strip()
 
 
 def local_identity():
+    """读取机型和板号，非机器人环境返回空值。"""
     if not INFO_ROOT.exists():
         return None
     try:
@@ -36,12 +37,14 @@ def local_identity():
 
 
 def ssh_base():
+    """设置安装连接的超时和保活选项，禁用代理与端口转发。"""
     return ['ssh', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5',
             '-o', 'ServerAliveCountMax=2', '-o', 'ForwardAgent=no',
             '-o', 'ClearAllForwardings=yes']
 
 
 def prepare_ssh_directory():
+    """准备当前用户的 SSH 目录，拒绝沿符号链接修改权限。"""
     directory = Path.home() / '.ssh'
     if directory.is_symlink():
         raise RuntimeError('SSH 目录是符号链接，请先检查其权限；未修改链接目标。')
@@ -61,6 +64,7 @@ def prepare_ssh_directory():
 
 @contextmanager
 def ssh_session(host, label, options=()):
+    """在安装期间复用一次认证，退出时关闭本次建立的连接。"""
     prepare_ssh_directory()
     # 短路径适配 Unix socket 长度限制；只关闭本次安装创建的连接。
     with tempfile.TemporaryDirectory(prefix='pb-ssh-', dir='/tmp') as directory:
@@ -83,6 +87,7 @@ def ssh_session(host, label, options=()):
 
 
 def remote_identity(ssh, host, expected):
+    """核对目标板返回的机型和板号，匹配后才允许配置。"""
     result = subprocess.run([*ssh, '-T', host, 'python3 -c ' + shlex.quote(IDENTITY_CODE)],
                             capture_output=True, text=True, check=True, timeout=20)
     try:
@@ -95,7 +100,7 @@ def remote_identity(ssh, host, expected):
 
 
 def passwordless(host, options=()):
-    # 不复用 socket，避免把临时密码会话误判为已具备免密认证。
+    """通过独立的非交互连接检查免密登录是否生效。"""
     result = subprocess.run([*ssh_base(), '-S', 'none', '-o', 'BatchMode=yes',
                              *options, '-o', 'StrictHostKeyChecking=yes', '-T', host, 'true'],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
@@ -112,8 +117,6 @@ def configure_host(host, key):
         path = path.resolve()
     original = path.read_text() if path.exists() else ''
     start, end = '# >>> BotBuddy ' + host + ' >>>', '# <<< BotBuddy ' + host + ' <<<'
-    old_start, old_end = start.replace('BotBuddy', 'PrimeBuddy'), end.replace('BotBuddy', 'PrimeBuddy')
-    original = re.sub(re.escape(old_start) + r'.*?' + re.escape(old_end) + r'\n?', '', original, flags=re.S)
     original = re.sub(re.escape(start) + r'.*?' + re.escape(end) + r'\n?', '', original, flags=re.S)
     quoted = str(key).replace('\\', '\\\\').replace('"', '\\"')
     block = (f'{start}\nHost {address}\n    IdentityFile "{quoted}"\n'
@@ -132,6 +135,7 @@ def configure_host(host, key):
 
 
 def add_peer_key(public, peer):
+    """校验对端公钥并按连接来源限制授权范围。"""
     parts = public.split()
     if len(parts) < 2 or parts[0] != 'ssh-ed25519' or not re.fullmatch(r'[A-Za-z0-9+/]+=*', parts[1]):
         raise ValueError('跨板连接返回的 SSH 公钥无效。')
@@ -177,13 +181,14 @@ def add_peer_key(public, peer):
 
 
 def authorize_key(ssh, host, public):
-    # 独立向导运行时运控板可能没有安装包。发送同一份仅依赖标准库的授权实现。
+    """通过已认证的连接把语音访问公钥写到运控板。"""
     code = Path(__file__).read_text()
     subprocess.run([*ssh, '-T', host, shlex.join(['python3', '-c', code, 'authorize-voice'])],
                    input=public, text=True, check=True, timeout=20)
 
 
 def setup_voice_ssh(host, identity, info):
+    """核对运控板身份，按需配置并验证语音连接。"""
     if passwordless(host):
         remote_identity([*ssh_base(), '-S', 'none', '-o', 'BatchMode=yes',
                          '-o', 'StrictHostKeyChecking=yes'], host,
@@ -200,9 +205,8 @@ def setup_voice_ssh(host, identity, info):
 
 
 def managed_key(host):
-    ssh_directory = prepare_ssh_directory()
-    legacy = ssh_directory / 'primebuddy'
-    directory = legacy if legacy.exists() else ssh_directory / 'botbuddy'
+    """为当前目标选择 BotBuddy 专用密钥目录，拒绝链接和残缺密钥对。"""
+    directory = prepare_ssh_directory() / 'botbuddy'
     if directory.is_symlink():
         raise RuntimeError('专用 SSH 密钥目录不能是符号链接。')
     directory.mkdir(exist_ok=True, mode=0o700)
@@ -217,6 +221,7 @@ def managed_key(host):
 
 
 def public_key(key):
+    """按需生成专用密钥对，只返回导出的公钥。"""
     if not key.exists():
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'botbuddy',
                         '-f', str(key)], stdin=subprocess.DEVNULL, check=True, timeout=15)
@@ -227,6 +232,7 @@ def public_key(key):
 
 
 def verify_key(host, key, options=()):
+    """先单独验证专用密钥，再验证写入 SSH 配置后的默认连接。"""
     if not passwordless(host, ['-i', str(key), '-o', 'IdentitiesOnly=yes', *options]):
         raise RuntimeError('跨板专用密钥验证失败，请检查 SSH 连接。')
     configure_host(host, key)
@@ -235,7 +241,7 @@ def verify_key(host, key, options=()):
 
 
 def brain_pair_key():
-    # 此入口只由运控板通过已认证的安装连接调用。
+    """在算力板授权运控板公钥，按需返回反向连接的公钥。"""
     incoming = sys.stdin.read().strip()
     if incoming:
         add_peer_key(incoming, MOTION_HOST)
@@ -245,6 +251,7 @@ def brain_pair_key():
 
 
 def remote_pair_step(ssh, remote, step, public=''):
+    """在算力板执行配对或验证步骤并返回输出。"""
     module = str(Path(remote) / 'src/botbuddy/integrations/primebot/ssh_setup.py')
     command = shlex.join(['python3', module, step])
     result = subprocess.run([*ssh, '-T', BRAIN_HOST, command], input=public, text=True,
@@ -253,6 +260,7 @@ def remote_pair_step(ssh, remote, step, public=''):
 
 
 def pair_boards(ssh, remote):
+    """为 run 用户补齐缺失的板间免密连接并分别验证。"""
     if pwd.getpwuid(os.getuid()).pw_name != 'run':
         return
     forward_key = None if passwordless(BRAIN_HOST) else managed_key(BRAIN_HOST)

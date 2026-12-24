@@ -1,6 +1,6 @@
 # 参与贡献
 
-欢迎修复问题、改进文档或开发新技能。框架代码提交到 [BotBuddy](https://github.com/huang-kai/botbuddy)，技能的改动提交到 [BotSkills](https://github.com/huang-kai/primeskills)。
+欢迎修复问题、改进文档或开发新技能。框架代码提交到 [BotBuddy](https://github.com/huang-kai/botbuddy)，技能的改动提交到 `BotSkills`。
 
 1. 在相应仓库创建 Issue，说明问题或想增加的功能。小的文档修正可以直接提交 PR。
 2. Fork 仓库，在自己的分支上修改，尽量让一个 PR 解决一个问题。

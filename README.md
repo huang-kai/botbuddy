@@ -1,10 +1,8 @@
 # BotBuddy
 
-原 PrimeBuddy，现更名为 **BotBuddy**；技能库为 **BotSkills**。已有安装请先阅读[更名迁移说明](docs/name-migration.md)。
-
 BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Buddy 识别、理解并调用技能。平台负责语音入口、任务调度和进程管理，技能负责自己的业务、配置向导及资源清理。
 
-技能由独立的 [BotSkills](https://github.com/huang-kai/primeskills) 仓库维护，常用技能包括：
+常用技能由独立的 `BotSkills` 仓库维护，安装和管理方法见[技能管理](docs/skill-management.md)。
 
 | 技能 | 功能 |
 | --- | --- |
@@ -18,7 +16,7 @@ BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Bu
 
 本分支启动后直接使用原厂语音门控，默认用普通话回答。原厂 Agent 保持运行。唤醒后，BotBuddy 将一整句 WAV 交给百炼理解和调用技能，无需独立 ASR。连续 30 秒没有有效语音，关闭 VAD，等待下一个唤醒词。
 
-**[普通话意图识别 Beta](docs/mandarin-slots.md)** 随技能的 `cfg/slots.yaml` 默认启用，首个适配是易来灯控。简单开关指令可以一轮规划，目标不清先追问。没有声明槽位的技能、其他语言和复杂请求沿用普通 Agent。
+**[普通话意图识别 Beta](docs/mandarin-slots.md)** 随技能的 `cfg/slots.yaml` 默认启用。易来灯控示例需要技能包在 `cfg/pkg.yaml` 的 `botbuddy` 下声明 CLI 适配。简单开关指令可以一轮规划，目标不清先追问。没有声明槽位的技能、其他语言和复杂请求沿用普通 Agent。
 
 开发者可以从[语音处理流程图](docs/architecture.md)开始，再看[关客厅灯的完整时序](docs/mandarin-slots.md#从关客厅灯到听见结果)和[门控状态图](docs/audio-flow.md)。
 
@@ -120,7 +118,7 @@ botbuddy update                     # 更新平台，保留兼容的技能版本
 
 ## 参与贡献
 
-欢迎提交问题、修复和新技能。框架改动提交到本仓库，技能改动提交到 [BotSkills](https://github.com/huang-kai/primeskills)。PR 请说明问题、行为变化和实际验证结果；日志中隐去密钥和账号信息。开发环境及测试命令见[贡献指南](docs/contributing.md)。
+欢迎提交问题、修复和新技能。框架改动提交到本仓库，技能改动提交到 `BotSkills`。PR 请说明问题、行为变化和实际验证结果；日志中隐去密钥和账号信息。开发环境及测试命令见[贡献指南](docs/contributing.md)。
 
 ## 开源协议
 

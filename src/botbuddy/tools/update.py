@@ -24,15 +24,18 @@ REPOSITORY = 'huang-kai/botbuddy'
 
 
 def pending_update(home=None):
+    """根据事务日志判断是否有尚未完成的升级。"""
     return ((home or get_data_directory()) / '.update/transaction.json').exists()
 
 
 def require_no_update(home=None):
+    """发现未完成的事务时阻止其他操作覆盖恢复数据。"""
     if pending_update(home):
         raise SetupError('存在未完成升级，请先运行 botbuddy update --recover。')
 
 
 def fetch_bytes(url, limit, *, api=False):
+    """限制下载大小和等待时间，读取发布信息或附件。"""
     headers = {'User-Agent': 'BotBuddy/' + __version__}
     if api:
         headers.update(Accept='application/vnd.github+json', **{'X-GitHub-Api-Version': '2026-03-10'})
@@ -48,6 +51,7 @@ def fetch_bytes(url, limit, *, api=False):
 
 
 def fetch_release(version=None):
+    """核对正式版标签、清单下载地址和目标版本。"""
     if version is not None:
         version_tuple(version)
     suffix = 'latest' if version is None else 'tags/v' + version
@@ -82,6 +86,7 @@ def fetch_release(version=None):
 
 
 def download_artifact(artifact, destination):
+    """校验发布包的 SHA-256，通过后写入暂存文件。"""
     value = fetch_bytes(artifact['url'], MAX_PACKAGE)
     if hashlib.sha256(value).hexdigest() != artifact['sha256']:
         raise SetupError('发布包 SHA-256 校验失败，未更改安装：' + artifact['filename'])
@@ -89,14 +94,12 @@ def download_artifact(artifact, destination):
 
 
 def installed_version(home):
+    """优先读发行清单，没有清单时从本地 BotBuddy 源码获取版本。"""
     path = home / 'release.json'
     if path.exists():
         return load_release(path)['version']
     try:
-        path = home / 'src/botbuddy/__init__.py'
-        if not path.exists():
-            path = home / 'src/primebuddy/__init__.py'
-        content = path.read_text()
+        content = (home / 'src/botbuddy/__init__.py').read_text()
     except OSError:
         raise SetupError('未发现完整安装，请先运行新安装包的 scripts/install.sh。') from None
     match = re.search(r"(?m)^__version__\s*=\s*['\"](\d+\.\d+\.\d+)['\"]", content)
@@ -106,6 +109,7 @@ def installed_version(home):
 
 
 def skill_updates(home, manifest):
+    """筛出必须升级的受管技能，拒绝覆盖外部目录或自动降级。"""
     updates = []
     for name, record in discover_skill_records(read_only=True, strict=True).items():
         spec = manifest['skills'].get(name)
@@ -137,6 +141,7 @@ def skill_updates(home, manifest):
 
 
 def prepare_skills(source, stage, manifest, updates, *, online=False):
+    """从随包文件或在线附件准备需要升级的技能。"""
     if not updates:
         return []
     home = get_data_directory()
@@ -178,13 +183,12 @@ def prepare_skills(source, stage, manifest, updates, *, online=False):
 
 
 def prepare_transaction(home, stage, names):
+    """校验待替换文件并优先更新恢复入口，避免升级中断时无法启动恢复。"""
     require_no_update(home)
     names = list(dict.fromkeys(names))
-    # 两个入口先更新恢复保护，源码替换中断时旧命令也能离线恢复。
-    for launcher in ('bin/primebuddy', 'bin/botbuddy'):
-        if launcher in names:
-            names.remove(launcher)
-            names.insert(0, launcher)
+    if 'bin/botbuddy' in names:
+        names.remove('bin/botbuddy')
+        names.insert(0, 'bin/botbuddy')
     entries = []
     for name in names:
         target = transaction.target_path(home, name)
@@ -220,6 +224,7 @@ def prepare_transaction(home, stage, names):
 
 
 def commit_update(home, stage, names, *, lock_fds=()):
+    """交给独立执行器替换文件，使源码更新中断后仍能恢复。"""
     prepare_transaction(home, stage, names)
     import shlex
     print('升级中断时可独立恢复：' + shlex.join([
@@ -230,6 +235,7 @@ def commit_update(home, stage, names, *, lock_fds=()):
 
 
 def require_idle_runtime(runtime):
+    """有运行中或未确认清理的任务时阻止升级。"""
     from botbuddy.skills.processes import process_cleanup_confirmed
     if ((runtime / 'agent_mode.json').exists() or any(runtime.glob('*/cleanup-unconfirmed.json'))
             or not process_cleanup_confirmed(runtime)):
@@ -237,6 +243,7 @@ def require_idle_runtime(runtime):
 
 
 def update_lock(stack, home):
+    """持有安装锁和音频锁，确认无运行任务后返回锁的文件描述符。"""
     install_lock = stack.enter_context(installation_lock())
     require_no_update(home)
     from botbuddy.config.runtime import runtime_directory
@@ -252,6 +259,7 @@ def update_lock(stack, home):
 
 
 def run_update(*, check=False, version=None, recover=False):
+    """根据命令选项检查版本、执行升级或恢复上次事务。"""
     home = get_data_directory()
     if recover:
         runner = home / '.update/runner.py'
@@ -299,7 +307,7 @@ def run_update(*, check=False, version=None, recover=False):
         source = temporary / 'unpacked'
         # 新包直接以应用文件为根目录，仍兼容旧版带 botbuddy/ 外层的包。
         if not (source / 'main.py').is_file():
-            source = source / ('botbuddy' if (source / 'botbuddy').is_dir() else 'primebuddy')
+            source = source / 'botbuddy'
         embedded = load_release(source / 'release.json')
         if (embedded['version'], embedded['skills'], embedded.get('bundled_skills')) != (
                 manifest['version'], manifest['skills'], manifest.get('bundled_skills')):

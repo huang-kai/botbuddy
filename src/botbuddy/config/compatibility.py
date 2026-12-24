@@ -7,16 +7,19 @@ from botbuddy.config.storage import SetupError, application_directory
 
 
 def version_tuple(value):
+    """校验三段版本号并转成可按数值比较的元组。"""
     if not isinstance(value, str) or not re.fullmatch(r'\d+\.\d+\.\d+', value):
         raise SetupError('版本须为三段数字。')
     return tuple(map(int, value.split('.')))
 
 
 def release_url(version, filename):
+    """按 BotBuddy 仓库和版本标签生成发布附件地址。"""
     return 'https://github.com/huang-kai/botbuddy/releases/download/v' + version + '/' + filename
 
 
 def load_release(path=None):
+    """加载指定清单，省略路径时使用本地安装的发行清单。"""
     path = Path(path) if path is not None else application_directory() / 'release.json'
     try:
         return validate_release(json.loads(path.read_text(encoding='utf-8')))
@@ -25,6 +28,7 @@ def load_release(path=None):
 
 
 def validate_release(data):
+    """检查清单结构、技能版本范围、随包技能和下载项。"""
     try:
         if not isinstance(data, dict) or type(data.get('schema_version')) is not int or data['schema_version'] != 1:
             raise ValueError
@@ -55,20 +59,17 @@ def validate_release(data):
 
 
 def _check_artifact(artifact, filename, version):
-    allowed = {(filename, release_url(version, filename))}
-    # 已安装旧版本的清单仍可读取；新版本只接受新仓库的固定地址。
-    if version_tuple(version) < (1, 3, 0):
-        legacy_name = filename.replace('botbuddy-', 'primebuddy-', 1) if filename.startswith('botbuddy-') else filename
-        allowed.add((legacy_name, 'https://github.com/huang-kai/primebuddy/releases/download/v'
-                     + version + '/' + legacy_name))
+    """只接受与清单版本、目标文件名和 BotBuddy 发布地址一致的下载项。"""
     if (not isinstance(artifact, dict)
-            or not any(artifact.get('filename') == name and artifact.get('url') == url for name, url in allowed)
+            or artifact.get('filename') != filename
+            or artifact.get('url') != release_url(version, filename)
             or not isinstance(artifact.get('sha256'), str)
             or not re.fullmatch(r'[0-9a-f]{64}', artifact['sha256'])):
         raise ValueError
 
 
 def check_skill(data, manifest=None):
+    """核对清单中指定的技能版本范围，范围上限不包含在内。"""
     manifest = load_release() if manifest is None else manifest
     rule = manifest['skills'].get(data['name'])
     if rule is None:

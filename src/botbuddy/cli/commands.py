@@ -32,8 +32,8 @@ def dispatch_command(argv=None):
         description='T1/Q1 默认使用原厂语音门控，WAV 直传百炼，默认普通话。覆盖全局规则，退出时请求全开和空规则。')
     start.add_argument('--lang', choices=LANGUAGES, help='指定本次输入语言提示和固定回复语言，允许混说。' +
                        '、'.join(code + ' ' + name for code, (name, _) in LANGUAGES.items()))
-    start.add_argument('--sdk-bridge', choices=('botbuddy', 'namespaced', 'native', 'off'), default='namespaced',
-        help='提供 TTS 服务。botbuddy 使用 /botbuddy，namespaced 保留 /primebuddy（默认），'
+    start.add_argument('--sdk-bridge', choices=('botbuddy', 'native', 'off'), default='botbuddy',
+        help='提供 TTS 服务。默认使用 /botbuddy/PlayTts，'
              'native 使用原厂名称，冲突则退出。off 关闭桥接')
     simulate = commands.add_parser('simulate', help='开发模拟：校验计划或 Agent 工具循环',
         description='--plan 不调用 LLM；--text 使用云端 Agent。模拟不执行固定脚本或设备控制。')
