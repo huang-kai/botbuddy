@@ -27,12 +27,12 @@ class ModelCatalogTests(unittest.TestCase):
         from botbuddy.providers.qianwen.catalog import list_models
         opener = Mock()
         opener.open.side_effect = [
-            self.response([{'model': 'qwen-audio-future-asr-flash', 'capabilities': ['ASR']}], 3),
+            self.response([{'model': 'text-only', 'capabilities': ['TG']}], 3),
             self.response([{'model': 'chat-new', 'capabilities': ['TG'], 'features': ['function-calling']},
                            {'model': 'cosyvoice-future', 'capabilities': ['TTS']}], 3)]
         with patch('urllib.request.build_opener', return_value=opener):
             self.assertEqual(list_models(self.settings()), {
-                'asr': ['qwen-audio-future-asr-flash'], 'llm': ['chat-new'], 'tts': ['cosyvoice-future']})
+                'llm': ['chat-new'], 'tts': ['cosyvoice-future']})
         request = opener.open.call_args_list[1].args[0]
         self.assertIn('page_no=2', request.full_url)
         self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
@@ -41,14 +41,14 @@ class ModelCatalogTests(unittest.TestCase):
         from botbuddy.providers.qianwen.catalog import list_models
         with patch('urllib.request.build_opener') as build:
             build.return_value.open.return_value = self.response([])
-            self.assertEqual(list_models(self.settings('dashscope.aliyuncs.com')), {'asr': [], 'llm': [], 'tts': []})
+            self.assertEqual(list_models(self.settings('dashscope.aliyuncs.com')), {'llm': [], 'tts': []})
         self.assertTrue(build.return_value.open.call_args.args[0].full_url.startswith(
             'https://dashscope.aliyuncs.com/api/v1/models?'))
 
     def test_invalid_or_incomplete_response_is_not_an_empty_catalog(self):
         from botbuddy.providers.qianwen.catalog import list_models
         for payload in ({'success': False}, {'success': True, 'output': {'total': 3, 'models': []}},
-                        {'success': True, 'output': {'total': 1, 'models': [{'model': '\x1b[31m', 'capabilities': ['ASR']}]}}):
+                        {'success': True, 'output': {'total': 1, 'models': [{'model': '\x1b[31m', 'capabilities': ['TTS']}]}}):
             with self.subTest(payload=payload), patch('urllib.request.build_opener') as build:
                 build.return_value.open.return_value = io.BytesIO(json.dumps(payload).encode())
                 with self.assertRaises(SetupError):
@@ -61,7 +61,7 @@ class ModelCatalogTests(unittest.TestCase):
         ui.ask.side_effect = ['demo.cn-beijing.maas.aliyuncs.com', 'test-secret', 'manual-voice']
         ui.choose.return_value = 0
         ui.confirm.return_value = False
-        cloud = {'asr': ['new-asr'], 'llm': ['new-chat'], 'tts': ['new-voice']}
+        cloud = {'llm': ['new-chat'], 'tts': ['new-voice']}
         def query(settings):
             self.assertEqual(ui.ask.call_count, 2)
             self.assertEqual(ui.choose.call_count, 1)
@@ -70,20 +70,20 @@ class ModelCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'BOTBUDDY_HOME': temp}), patch(
                 'botbuddy.providers.qianwen.list_models', side_effect=query):
             write_config(config_path('providers.yaml'), {'qianwen': {
-                **self.settings(), 'models': {'asr': ['old-asr'], 'llm': ['old-chat'], 'tts': ['old-voice']}}})
+                **self.settings(), 'models': {'llm': ['old-chat'], 'tts': ['old-voice']}}})
             configure_model(ui)
-            for role in ('asr', 'llm', 'tts'):
+            for role in ('llm', 'tts'):
                 self.assertEqual(load_model(role)['model'], cloud[role][0])
             self.assertEqual(read_config(config_path('providers.yaml'))['qianwen']['models'], cloud)
-        self.assertEqual([call.args[1] for call in ui.choose.call_args_list[:4]],
-                         [['qianwen'], ['new-asr'], ['new-chat'], ['new-voice']])
+        self.assertEqual([call.args[1] for call in ui.choose.call_args_list[:3]],
+                         [['qianwen'], ['new-chat'], ['new-voice']])
         self.assertNotIn('test-secret', str(ui.info.call_args_list))
 
     def test_query_failure_or_empty_role_never_offers_fixed_choices_or_saves(self):
         from botbuddy.config.models import configure_model
         from botbuddy.config.storage import config_path, write_config
         for result in (urllib.error.URLError('test-secret'),
-                       {'asr': [], 'llm': ['new-chat'], 'tts': ['new-voice']}):
+                       {'llm': [], 'tts': ['new-voice']}):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as temp, patch.dict(
                     os.environ, {'BOTBUDDY_HOME': temp}), patch('botbuddy.providers.qianwen.list_models') as query:
                 if isinstance(result, Exception):
@@ -91,7 +91,7 @@ class ModelCatalogTests(unittest.TestCase):
                 else:
                     query.return_value = result
                 write_config(config_path('providers.yaml'), {'qianwen': self.settings()})
-                write_config(config_path('config.yaml'), {'asr': {'model': 'qianwen:previous'}})
+                write_config(config_path('config.yaml'), {'llm': {'model': 'qianwen:previous'}})
                 before = {name: config_path(name).read_bytes() for name in ('providers.yaml', 'config.yaml')}
                 ui = Mock()
                 ui.ask.side_effect = ['demo.cn-beijing.maas.aliyuncs.com', 'test-secret']
@@ -110,15 +110,15 @@ class ModelCatalogTests(unittest.TestCase):
         ui.ask.side_effect = ['dashscope.aliyuncs.com', 'first-key', 'demo.cn-beijing.maas.aliyuncs.com', 'second-key']
         ui.choose.return_value = 0
         ui.confirm.return_value = True
-        first = {'asr': ['first-asr'], 'llm': ['first-chat'], 'tts': ['first-voice']}
-        second = {'asr': ['second-asr'], 'llm': ['second-chat'], 'tts': ['second-voice']}
+        first = {'llm': ['first-chat'], 'tts': ['first-voice']}
+        second = {'llm': ['second-chat'], 'tts': ['second-voice']}
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'BOTBUDDY_HOME': temp}), patch(
                 'botbuddy.providers.qianwen.list_models', side_effect=[first, second]) as query, patch(
-                'botbuddy.config.models.check_model', side_effect=[{'ASR': 'failed'}, {'ASR': 'ok', 'LLM': 'ok', 'TTS': 'ok'}]):
+                'botbuddy.config.models.check_model', side_effect=[{'LLM': 'failed'}, {'LLM': 'ok', 'TTS': 'ok'}]):
             configure_model(ui)
             self.assertEqual(query.call_count, 2)
             self.assertEqual(read_config(config_path('providers.yaml'))['qianwen']['models'], second)
-            self.assertEqual(read_config(config_path('config.yaml'))['asr']['model'], 'qianwen:second-asr')
+            self.assertEqual(read_config(config_path('config.yaml'))['llm']['model'], 'qianwen:second-chat')
         self.assertEqual(query.call_args_list[0].args[0]['api_key'], 'first-key')
         self.assertEqual(query.call_args_list[1].args[0]['api_key'], 'second-key')
 
@@ -126,8 +126,8 @@ class ModelCatalogTests(unittest.TestCase):
         from botbuddy.providers.qianwen.catalog import list_models
         with patch('urllib.request.build_opener') as build:
             build.return_value.open.side_effect = [
-                self.response([{'model': 'same', 'capabilities': ['ASR']}], 2),
-                self.response([{'model': 'same', 'capabilities': ['ASR']}], 2)]
+                self.response([{'model': 'same', 'capabilities': ['TTS']}], 2),
+                self.response([{'model': 'same', 'capabilities': ['TTS']}], 2)]
             with self.assertRaisesRegex(SetupError, '分页不完整'):
                 list_models(self.settings())
 

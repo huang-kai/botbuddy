@@ -113,8 +113,8 @@ class TtsTests(unittest.TestCase):
             'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only'}, {'tts_voice': 'custom-voice'})
         self.assertEqual(config['voice'], 'custom-voice')
 
-    def test_asr_configuration_is_not_reused_for_tts(self):
-        config = build_config('asr', 'qwen3-asr-flash', {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only'})
+    def test_chat_configuration_is_not_reused_for_tts(self):
+        config = build_config('llm', 'qwen-plus', {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only'})
         with patch('urllib.request.build_opener') as opener, self.assertRaises(TtsError):
             synthesize_wav('我在，请说。', config)
         opener.assert_not_called()

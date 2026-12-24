@@ -1,4 +1,4 @@
-"""管理模型配置。门控语音使用百炼连接和交互语言，旧模型目录供文本与诊断入口使用。"""
+"""管理百炼连接、交互语言和播报音色，以及独立文本与合成工具的模型配置。"""
 import http.client
 import re
 import urllib.error
@@ -6,9 +6,9 @@ import urllib.error
 from botbuddy.config.storage import SetupError, application_directory, config_path, load_app_config, read_config, write_config
 from botbuddy.providers import PROVIDERS, get_provider
 from botbuddy.providers.qianwen.protocols import MODEL_ID
-from botbuddy.providers.errors import AsrError, TtsError
+from botbuddy.providers.errors import TtsError
 
-ROLES = ('asr', 'llm', 'tts')
+ROLES = ('llm', 'tts')
 
 
 class ReselectTts(SetupError):
@@ -25,15 +25,19 @@ def provider_models(name, settings=None):
         raise SetupError('provider 配置须为键值对象：' + name)
     models = settings.get('models', {})
     if not isinstance(models, dict):
-        raise SetupError('provider models 须按 asr、llm、tts 分组：' + name)
-    for role, choices in models.items():
-        if role not in ROLES or not isinstance(choices, list) or not choices or any(
+        raise SetupError('provider models 须按 llm、tts 分组：' + name)
+    # 已保存的目录可能还有其他能力，只校验本版本要使用的分组。
+    supported = {role: models[role] for role in ROLES if role in models}
+    if models and not supported:
+        raise SetupError('模型目录不含对话或合成模型。')
+    for choices in supported.values():
+        if not isinstance(choices, list) or not choices or any(
                 not isinstance(model, str) or not model or model.strip() != model
                 or ':' in model or any(c.isspace() for c in model) for model in choices):
             raise SetupError('provider 模型列表须为非空的模型名称列表：' + name)
         if len(choices) != len(set(choices)):
             raise SetupError('provider 模型列表不能重复：' + name)
-    return models
+    return supported
 
 
 def parse_model_reference(role, reference, providers=None):
@@ -50,7 +54,7 @@ def parse_model_reference(role, reference, providers=None):
     if not isinstance(settings, dict):
         raise SetupError('provider 配置须为键值对象：' + provider)
     if 'models' in settings and model not in provider_models(provider, settings).get(role, ()):
-        raise SetupError(role.upper() + ' 模型不在已保存的云端目录中，请运行 botbuddy onboard 重新查询。')
+        raise SetupError(role.upper() + ' 模型不在已保存的云端目录中，请检查模型配置和目录。')
     return provider, model
 
 
@@ -63,7 +67,7 @@ def migrate_model_config():
     old = read_config(previous)
     provider = old.get('provider', 'qianwen')
     config = load_app_config()
-    for role, field in (('asr', 'model'), ('llm', 'llm_model'), ('tts', 'tts_model')):
+    for role, field in (('llm', 'llm_model'), ('tts', 'tts_model')):
         if not config_file.exists() and field in old:
             config[role]['model'] = provider + ':' + old[field]
         parse_model_reference(role, model_options(role, config).get('model'))
@@ -72,7 +76,7 @@ def migrate_model_config():
     settings = {key: old[key] for key in ('api_host', 'api_key') if key in old}
     adapter = get_provider(provider)
     # 校验旧 provider 的凭据，不覆盖已经存在的新模型选择。
-    adapter.build_config('asr', model_options('asr', config)['model'].split(':', 1)[1], settings)
+    adapter.build_config('llm', model_options('llm', config)['model'].split(':', 1)[1], settings)
     if not config_file.exists():
         resolve_model('tts', config, {provider: settings})
     if not providers_file.exists():
@@ -102,17 +106,30 @@ def resolve_model(role, config, providers, reference=None):
     return get_provider(provider).build_config(role, model, settings, {key: value for key, value in options.items() if key != 'model'})
 
 
+def _voice_overrides(voice):
+    """取得按语言保存的自选音色，读写时使用相同的格式检查。"""
+    if not isinstance(voice, dict):
+        raise SetupError('voice 须为键值对象。')
+    overrides = voice.get('tts_voices', {})
+    if not isinstance(overrides, dict):
+        raise SetupError('voice.tts_voices 须按语言代码填写音色。')
+    return overrides
+
+
 def load_voice_models(dialect):
     """从百炼连接和交互语言得到 WAV 理解与语音合成配置。"""
     from botbuddy.providers.qianwen import voice_models
     settings = read_config(config_path('providers.yaml')).get('qianwen', {})
     if not settings:
         raise SetupError(f'未配置百炼连接，请运行 botbuddy onboard --lang {dialect}。')
-    return voice_models(settings, dialect)
+    overrides = _voice_overrides(load_app_config()['voice'])
+    return voice_models(settings, dialect, voice=overrides.get(dialect))
 
 
-def load_model(role='asr', override=None):
+def load_model(role, override=None):
     """为文本、独立合成和诊断命令解析已保存或临时指定的模型。"""
+    if role not in ROLES:
+        raise SetupError('只支持对话和合成模型。')
     migrate_model_config()
     config = load_app_config()
     providers = read_config(config_path('providers.yaml'))
@@ -123,7 +140,7 @@ def load_model(role='asr', override=None):
 
 
 def check_model(config, providers):
-    """分别检查选定的三个模型；不录音、播放或连接机器人。"""
+    """分别检查对话和语音合成，不播放或连接机器人。"""
     result = {}
     for role in ROLES:
         try:
@@ -132,7 +149,7 @@ def check_model(config, providers):
             result[role.upper()] = 'ok'
         except urllib.error.HTTPError as error:
             result[role.upper()] = f'HTTP {error.code}，请检查地域、权限或配额'
-        except (AsrError, TtsError, SetupError) as error:
+        except (TtsError, SetupError) as error:
             # provider 已将云端正文转换成不含凭据的本地错误，保留具体失败原因。
             result[role.upper()] = str(error)
         except Exception as error:
@@ -168,17 +185,37 @@ def configure_voice_models(ui, dialect):
 
 
 def configure_language(ui, dialect, choose_language):
-    """按向导选择或命令行指定的语言更新持久配置。"""
-    from botbuddy.providers.qianwen import LANGUAGES
+    """先选语言再选匹配的音色，两项确认后一起写入，取消时保留原配置。"""
+    from botbuddy.providers.qianwen import LANGUAGES, voice_choices
     if choose_language:
         codes = list(LANGUAGES)
         labels = [f'{LANGUAGES[code][0]} ({code})' for code in codes]
         dialect = codes[ui.choose('首选输入语言和固定回复语言', labels, default=codes.index(dialect))]
     config = config_path('config.yaml')
     app = read_config(config)
-    app.setdefault('voice', {})['dialect'] = dialect
+    voice = app.setdefault('voice', {})
+    voices = _voice_overrides(voice)
+    language = LANGUAGES[dialect][0]
+    choices = voice_choices(dialect)
+    ids = list(choices)
+    current = voices.get(dialect)
+    selected = 0
+    if len(ids) > 1:
+        labels = [f'{choices[key]}（{key}）' for key in ids]
+        labels[0] = '默认 · ' + labels[0]
+        selected = ui.choose(f'{language} · TTS 音色', labels,
+                             default=ids.index(current) if current in ids else 0)
+    if selected:
+        voices[dialect] = ids[selected]
+    else:
+        voices.pop(dialect, None)
+    if voices:
+        voice['tts_voices'] = voices
+    else:
+        voice.pop('tts_voices', None)
+    voice['dialect'] = dialect
     write_config(config, app)
-    ui.info(f'已选择{LANGUAGES[dialect][0]}。允许混合语言输入，回复固定使用所选语言。')
+    ui.info(f'已选择{language}，音色为{choices[ids[selected]]}。允许混合语言输入，回复固定使用所选语言。')
     if dialect == 'zh':
         ui.info('普通话意图识别 Beta 随技能的 cfg/slots.yaml 自动启用。没有槽位配置的技能继续使用普通 Agent。')
 
@@ -191,7 +228,7 @@ def configure_model(ui):
     defaults = read_config(application_directory() / 'cfg/providers.example.yaml', private=False)
     names = list(PROVIDERS)
     while True:
-        current_provider = model_options('asr', config).get('model', '').split(':', 1)[0]
+        current_provider = model_options('llm', config).get('model', '').split(':', 1)[0]
         selected = ui.choose('模型 provider', names, default=names.index(current_provider) if current_provider in names else 0)
         provider = names[selected]
         previous = {**defaults.get(provider, {}), **providers.get(provider, {})}
@@ -231,7 +268,7 @@ def configure_model(ui):
             ui.info(str(error))
             continue
         checks = {}
-        if ui.confirm('现在分别验证 ASR、LLM、TTS？会产生少量 API 调用', default=True):
+        if ui.confirm('现在分别验证 LLM 和 TTS？会产生少量 API 调用', default=True):
             checks = check_model(config, providers)
             for role, status in checks.items():
                 ui.info(role + '：' + ('通过。' if status == 'ok' else status))
@@ -240,5 +277,5 @@ def configure_model(ui):
                     continue
         write_config(config_path('providers.yaml'), providers)
         write_config(config_path('config.yaml'), config)
-        ui.info('模型选择和 provider 配置已保存。' + ('三项检查通过。' if len(checks) == 3 and all(v == 'ok' for v in checks.values()) else '仍有能力待验证。'))
+        ui.info('模型选择和 provider 配置已保存。' + ('两项检查通过。' if len(checks) == len(ROLES) and all(v == 'ok' for v in checks.values()) else '仍有能力待验证。'))
         return

@@ -8,13 +8,13 @@ import urllib.request
 from botbuddy.config.storage import SetupError
 from botbuddy.providers.http import NoRedirect
 from . import build_config
-from .protocols import MODEL_ID, accepts_speech
+from .protocols import MODEL_ID, accepts_tts
 
-CAPABILITIES = {'asr': ('ASR', 'Realtime-ASR'), 'llm': ('TG',),
-                'tts': ('TTS', 'Realtime-Text-to-Speech')}
+CAPABILITIES = {'llm': ('TG',), 'tts': ('TTS', 'Realtime-Text-to-Speech')}
 
 
 def list_models(settings):
+    """分页查询可调用工具的对话模型和已支持协议的合成模型。"""
     config = build_config('llm', '', settings)
     host = config['api_host']
     opener = urllib.request.build_opener(NoRedirect)
@@ -56,9 +56,8 @@ def list_models(settings):
                 raise SetupError('云端模型记录异常，请重试。')
             name = entry['model']
             caps = entry['capabilities']
-            for role in ('asr', 'tts'):
-                if accepts_speech(role, name, caps):
-                    models[role].append(name)
+            if accepts_tts(name, caps):
+                models['tts'].append(name)
             if 'TG' in caps and 'function-calling' in entry.get('features', []):
                 models['llm'].append(name)
         names = {entry['model'] for entry in entries}

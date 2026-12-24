@@ -121,7 +121,7 @@ class VoiceSelectionTests(unittest.TestCase):
 
     def test_onboard_saves_selected_voice_and_cancel_keeps_original(self):
         from botbuddy.config.models import configure_model
-        cloud = {'asr': ['qwen3-asr-flash'], 'llm': ['qwen-plus'], 'tts': ['qwen-audio-3.1-tts-plus']}
+        cloud = {'llm': ['qwen-plus'], 'tts': ['qwen-audio-3.1-tts-plus']}
         for selected in (1, KeyboardInterrupt):
             with self.subTest(selected=selected), tempfile.TemporaryDirectory() as temp, patch.dict(
                     os.environ, {'BOTBUDDY_HOME': temp}), patch('botbuddy.providers.qianwen.list_models', return_value=cloud):
@@ -130,7 +130,7 @@ class VoiceSelectionTests(unittest.TestCase):
                 before = config_path('config.yaml').read_bytes()
                 ui = Mock()
                 ui.ask.side_effect = ['dashscope.aliyuncs.com', 'test-key']
-                ui.choose.side_effect = [0, 0, 0, 0, selected]
+                ui.choose.side_effect = [0, 0, 0, selected]
                 ui.confirm.return_value = False
                 if selected is KeyboardInterrupt:
                     with self.assertRaises(KeyboardInterrupt):
@@ -140,8 +140,8 @@ class VoiceSelectionTests(unittest.TestCase):
                 else:
                     configure_model(ui)
                     self.assertEqual(read_config(config_path('config.yaml'))['tts']['tts_voice'], 'xunanchuan_v3.1')
-                    self.assertEqual(ui.choose.call_args_list[4].args[0], 'TTS 音色')
-                    self.assertNotIn('longanlufeng', str(ui.choose.call_args_list[4]))
+                    self.assertEqual(ui.choose.call_args_list[3].args[0], 'TTS 音色')
+                    self.assertNotIn('longanlufeng', str(ui.choose.call_args_list[3]))
 
 
 if __name__ == '__main__':

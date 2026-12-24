@@ -39,8 +39,8 @@ class OmniTests(unittest.TestCase):
         self.assertEqual(result['required'], ['power', 'scope', 'room', 'device'])
         self.assertIn('confirmation', action)
 
-    def test_lang_guides_audio_without_transcription_or_changing_control_protocol(self):
-        """语言只影响理解和输出，不改变控制选项或引入转写。"""
+    def test_lang_guides_audio_and_keeps_control_protocol(self):
+        """语言只影响理解和输出，会话控制选项保持不变。"""
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from botbuddy.core.planner import plan_audio

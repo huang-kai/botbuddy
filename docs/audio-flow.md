@@ -41,7 +41,7 @@ stateDiagram-v2
 
 ## SDK 客户端如何接入
 
-语音会话只提供 `PlayTts` 服务。一个完整 WAV 直接进入模型，BotBuddy 没有独立转写可供客户端订阅。
+语音会话只提供 `PlayTts` 服务，使用当前语言对应的播报音色。
 
 | 启动选项 | `aimdk_msgs/srv/PlayTts` 服务 |
 | --- | --- |

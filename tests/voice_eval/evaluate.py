@@ -46,7 +46,7 @@ class EvaluationRegistry(Registry):
 
 def classify(pcm, config):
     """单独测量模型对录音的意图判断，不调用业务工具。"""
-    instruction = (f"直接听取录音，优先按{config['dialect']}理解，允许混说。只输出一个意图标签，不转录、不解释。"
+    instruction = (f"直接听取录音，优先按{config['dialect']}理解，允许混说。只输出一个意图标签，不附原话或解释。"
                    "灯光开关即使缺少地点也按动作分类。禁止开关灯或放歌分别用 prohibit_light 或 prohibit_music。"
                    "明确确认、取消请求、退出助手分别用 confirm、cancel、exit。无法判断选 other。"
                    "全部可选标签为 " + ", ".join(LABELS))

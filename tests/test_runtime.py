@@ -49,7 +49,7 @@ class RuntimeTests(unittest.TestCase):
         self.plan = json.loads((ROOT / 'tests/fixtures/parallel.json').read_text())
 
     def test_all_business_and_voice_modules_are_project_local(self):
-        for name in ('providers.qianwen.asr', 'providers.qianwen.tts',
+        for name in ('providers.qianwen.llm', 'providers.qianwen.tts',
                      'integrations.primebot.voice_cutoff',
                      'voice.audio_format', 'integrations.primebot.robot_audio',
                      'integrations.primebot.native_media', 'integrations.primebot.prepared_audio',

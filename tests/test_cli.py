@@ -57,8 +57,6 @@ class CliTests(unittest.TestCase):
                 patch('botbuddy.voice.session.serve') as serve, contextlib.redirect_stdout(io.StringIO()):
             run(['start', '--sdk-bridge', 'off'])
         self.assertEqual(serve.call_args.kwargs, {'sdk_bridge': 'off', 'dialect': 'zh'})
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            run(['start', '--asr-model', 'qwen-audio-3.1-asr-flash'])
 
     def test_onboard_without_language_configures_mandarin_gate(self):
         from botbuddy.config.storage import config_path, read_config
@@ -72,7 +70,8 @@ class CliTests(unittest.TestCase):
                 patch('urllib.request.build_opener') as cloud:
             run(['onboard'])
             self.assertEqual(read_config(config_path('config.yaml'))['voice']['dialect'], 'zh')
-            self.assertIn('普通话', ui.choose.call_args.args[1][0])
+            self.assertIn('普通话', ui.choose.call_args_list[0].args[1][0])
+            self.assertIn('龙安灵心', ui.choose.call_args.args[1][0])
             self.assertIn('cfg/slots.yaml', str(ui.info.call_args_list))
             cloud.assert_not_called()
 
@@ -103,7 +102,7 @@ class CliTests(unittest.TestCase):
             ui.ask.assert_not_called()
             cloud.assert_not_called()
 
-    def test_start_uses_configured_dialect_and_one_time_override_without_asr(self):
+    def test_start_uses_configured_dialect_and_one_time_override(self):
         from botbuddy.config.storage import config_path, write_config
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
                 patch('botbuddy.cli.commands.Registry', return_value=Mock(skills={})), \
@@ -116,26 +115,26 @@ class CliTests(unittest.TestCase):
             run(['start', '--lang', 'zh'])
             self.assertEqual(serve.call_args.kwargs['dialect'], 'zh')
             self.assertEqual(path.read_bytes(), before)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                run(['start', '--lang', 'yue', '--asr-model', 'old'])
 
-    def test_onboard_dialect_reuses_credentials_and_keeps_legacy_settings_without_asr(self):
+    def test_onboard_dialect_reuses_credentials_and_keeps_legacy_settings(self):
         from botbuddy.config.storage import config_path, read_config, write_config
         ui = Mock()
         ui.confirm.return_value = True
         ui.ask.side_effect = lambda label, default, **options: default
+        ui.choose.return_value = 1
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
                 patch('botbuddy.cli.wizard.Wizard', return_value=ui), \
                 patch('botbuddy.cli.onboarding.bundled_skills', return_value={}), \
                 patch('botbuddy.config.models.configure_model') as legacy, \
                 patch('urllib.request.build_opener') as cloud:
             config, providers = config_path('config.yaml'), config_path('providers.yaml')
-            settings = {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture', 'models': {'asr': ['old']}}
+            settings = {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture', 'models': {'llm': ['qwen-plus']}}
             write_config(providers, {'qianwen': settings})
-            write_config(config, {'asr': 'qianwen:old', 'voice': {'speech_cache_entries': 9}})
+            write_config(config, {'llm': 'qianwen:qwen-plus', 'voice': {'speech_cache_entries': 9}})
             run(['onboard', '--lang', 'yue'])
-            self.assertEqual(read_config(config), {'asr': 'qianwen:old',
-                                                   'voice': {'dialect': 'yue', 'speech_cache_entries': 9}})
+            self.assertEqual(read_config(config), {'llm': 'qianwen:qwen-plus',
+                                                   'voice': {'dialect': 'yue', 'speech_cache_entries': 9,
+                                                             'tts_voices': {'yue': 'longanhuan_v3.1'}}})
             self.assertEqual(read_config(providers), {'qianwen': settings})
             self.assertEqual(providers.stat().st_mode & 0o777, 0o600)
             legacy.assert_not_called()
@@ -144,6 +143,7 @@ class CliTests(unittest.TestCase):
                     patch('botbuddy.voice.speech_cache.SpeechCache') as cache, contextlib.redirect_stdout(io.StringIO()):
                 run(['tts', 'warmup'])
                 self.assertEqual(cache.call_args.kwargs['config']['language_hint'], 'zh-yue')
+                self.assertEqual(cache.call_args.kwargs['config']['voice'], 'longanhuan_v3.1')
                 self.assertIn('语音助手退出咗喇。', [c.args[0] for c in cache.return_value.prepare.call_args_list])
 
     def test_old_flags_and_unsafe_option_combinations_are_rejected_before_start(self):

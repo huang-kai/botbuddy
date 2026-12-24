@@ -369,8 +369,8 @@ class CutoffTests(unittest.TestCase):
                 serve(registry, Context(), sdk_bridge='off', **options)
         return played, [call.args[0] for call in http.call_args_list]
 
-    def test_default_session_only_uses_omni_and_mandarin_without_asr_config(self):
-        """没有 ASR 配置也能以默认普通话规划。"""
+    def test_default_session_only_uses_omni_and_mandarin(self):
+        """只配置百炼连接即可用默认普通话规划。"""
         from test_tts import tts_fixture
         wav, result = tts_fixture()
         answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': '你好。'}}]}
@@ -445,12 +445,16 @@ class CutoffTests(unittest.TestCase):
         from test_tts import tts_fixture
         wav, result = tts_fixture()
         answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': '你好呀。'}}]}
+        from botbuddy.config.storage import write_config
+        write_config(self.runtime / 'cfg/config.yaml', {'voice': {
+            'dialect': 'zh', 'tts_voices': {'zh': 'yuxiaoyun_v3.1', 'yue': 'xunanchuan_v3.1'}}})
         played, requests = self.dialogue([1, 3, None, 1, 3, 'timeout', 1, 3], [answer, result, wav], dialect='yue')
         self.assertEqual(played, [wav])
         self.assertEqual([mask for mask, _ in self.requests], [3, 7, 3, 7, 3, 63])
         first, second, download = requests
         self.assertEqual(json.loads(first.data)['messages'][-1]['content'][0]['type'], 'input_audio')
         self.assertEqual(json.loads(second.data)['input']['language_hints'], ['zh-yue'])
+        self.assertEqual(json.loads(second.data)['input']['voice'], 'xunanchuan_v3.1')
         self.assertIsNone(download.get_header('Authorization'))
 
     def test_foreign_confirmation_is_translated_without_audio_tools_or_execution(self):

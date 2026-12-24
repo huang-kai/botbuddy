@@ -1,5 +1,4 @@
-asr:
-  model: qianwen:qwen3-asr-flash
+# 文本模拟和独立合成工具使用下面两项。语音会话的播报音色在 voice 中设置。
 llm:
   model: qianwen:qwen-plus
 tts:
@@ -15,4 +14,7 @@ logging:
 voice:
   # 首选输入语言和固定回复语言，默认普通话。start --lang yue 仅本次改用粤语。
   dialect: zh
+  # 仅保存手动选择的音色。没有对应条目时使用该语言的默认音色。
+  # 例如将下行替换为 tts_voices: {yue: xunanchuan_v3.1}
+  tts_voices: {}
   speech_cache_entries: 128

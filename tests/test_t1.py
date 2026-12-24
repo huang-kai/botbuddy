@@ -120,7 +120,7 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(SetupError, '字段不匹配'):
                 sdk_types()
 
-    def test_cutoff_serves_tts_without_loading_or_publishing_asr(self):
+    def test_cutoff_only_registers_the_tts_service(self):
         self.bridge.start()
         self.node.get_publishers_info_by_topic.assert_not_called()
         self.node.create_publisher.assert_not_called()

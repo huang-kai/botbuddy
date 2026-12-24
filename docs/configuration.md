@@ -14,7 +14,7 @@
 ├── bin/                     botbuddy 命令和终端环境脚本
 ├── src/botbuddy/           框架代码
 ├── cfg/
-│   ├── config.yaml          模型选择、运行目录和日志设置
+│   ├── config.yaml          语言、播报音色、模型、运行目录和日志设置
 │   ├── providers.yaml       模型服务的 Host、Key 和云端目录快照
 │   ├── skills.yaml          技能安装和启停记录
 │   ├── *.example.yaml       公开配置模板
@@ -33,22 +33,28 @@
 
 | 想修改什么 | 文件 |
 | --- | --- |
-| 交互语言、语音缓存、文本模型、日志设置 | `~/.botbuddy/cfg/config.yaml` |
+| 交互语言、分语言音色、语音缓存、文本模型、日志设置 | `~/.botbuddy/cfg/config.yaml` |
 | 模型服务的 API Host、API Key、云端目录快照 | `~/.botbuddy/cfg/providers.yaml` |
 | 某个技能的业务设置 | `~/.botbuddy/cfg/skills/<name>/config.yaml`，也可运行 `skill configure` |
 
 ## 门控和交互语言
 
-语音门控默认开启，默认使用普通话。要固定粤语，运行 `botbuddy onboard --lang yue`（已有凭据可跳过模型配置），或在已有 `cfg/config.yaml` 的 `voice` 节增加一行。保留同级其他字段，避免重复写两个 `voice`。
+语音门控默认开启。第一次运行 `botbuddy onboard` 时，第二步默认选中普通话和龙安灵心。以后可以跳过模型服务配置，选择“修改交互语言或音色”，无需重填密钥。
+
+例如，使用 `botbuddy onboard --lang yue` 选许南川播报粤语，配置文件里会有下面的设置。手工编辑时把字段合并到现有的 `voice` 下。
 
 ```yaml
 voice:
   dialect: yue
+  tts_voices:
+    yue: xunanchuan_v3.1
 ```
 
-`botbuddy start --lang zh` 临时改用普通话。输入仍允许混说，模型优先按普通话理解，回复固定用普通话。可选值见[门控说明](voice-cutoff.md)。门控会话固定使用 `qwen3.8-omni-flash` 和 `qwen-audio-3.1-tts-flash`，只读 `providers.yaml` 中 `qianwen` 的 `api_host` 与 `api_key`。不要求填写 ASR，也不使用旧模型目录快照。向导保存前校验连接参数格式，不调用云端。`botbuddy simulate --text` 仍使用原来的文本模型。
+- `voice.dialect` 决定首选输入语言和固定回复语言。未设置时使用普通话（`zh`），支持混说。
+- `voice.tts_voices` 只保存手动更改的音色，键为[语言代码](voice-cutoff.md)，值为对应的[系统音色 ID](../resource/voice/qwen-audio-3.1-tts-flash.yaml)。在菜单选回“默认”就会清除该语言的覆盖值。填写了不兼容的 ID 时，启动会提示重新选择。
+- `botbuddy start --lang zh` 仅本次切换到普通话，使用普通话自己的音色。下一次直接启动仍用粤语和许南川。`botbuddy tts warmup` 也使用已保存的语言和对应音色。
 
-`--lang` 优先级高于 `voice.dialect`。配置中不写 `dialect` 时使用 `zh`。空值或不支持的语言值会阻止启动。
+语音会话使用 `qwen3.8-omni-flash` 和 `qwen-audio-3.1-tts-flash`。向导只在本地校验百炼地址、密钥格式与音色，不请求云端试听。
 
 ## 百炼连接示例
 
@@ -59,7 +65,7 @@ qianwen:
   api_key: "填写自己的 API Key"
 ```
 
-已有配置中的 `asr`、`llm`、`tts` 字段及服务目录快照可保留。语音启动不依赖这些字段。`botbuddy simulate --text` 读取 `llm.model`，模板使用 `qianwen:qwen-plus`。如果保留了 `providers.yaml` 的 `models.llm` 目录，文本模型还需列在该目录里。
+顶层 `tts` 配置供独立合成工具使用。门控会话使用上面的 `voice` 设置。`botbuddy simulate --text` 读取 `llm.model`，模板使用 `qianwen:qwen-plus`。如果保留了 `providers.yaml` 的 `models.llm` 目录，文本模型还需列在该目录里。
 
 手工修改后，重新启动语音会话生效。`*.example.yaml` 是公开模板，日常使用修改实际配置文件即可。真实 API Key 和登录数据不要提交到代码仓库或放进发布包。
 

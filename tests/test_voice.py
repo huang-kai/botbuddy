@@ -1,4 +1,4 @@
-"""语音会话、原厂监听、名称确认与识别协议。"""
+"""语音会话、原厂监听、名称确认和资源交还。"""
 import unittest
 from types import SimpleNamespace
 from botbuddy.integrations.primebot.voice_cutoff import CutoffVoiceInput
@@ -11,8 +11,6 @@ from botbuddy.integrations.primebot.robot_audio import AudioError
 from botbuddy.integrations.primebot.native_media import NativeMedia
 import json
 from unittest.mock import Mock, patch
-import urllib.error
-from botbuddy.providers.qianwen.asr import request_payload, recognize, MODEL, NEW_MODEL, AsrError
 from botbuddy.core.grounding import confirmation_for
 from botbuddy.providers.errors import ProviderNetworkError, TtsNetworkError
 from botbuddy.voice.speech_cache import NETWORK_ERROR_PROMPT
@@ -438,7 +436,6 @@ class DialogueTests(unittest.TestCase):
         self.assertEqual([event[1] for event in trace if event[0] == 'tts'],
                          ['你好。', '语音助手已退出。'])
         self.assertEqual([call.args[0] for call in calls], ['你好'])
-        bridge.publish_asr.assert_not_called()
 
     def test_noise_preserves_pending_confirmation(self):
         trace, calls = self.dialogue(['打开天气限灯', '', '确认', '退出语音助手'], [self.proposal()])
@@ -653,7 +650,7 @@ class DialogueTests(unittest.TestCase):
         self.assertFalse(any(event[0] == 'tts' for event in trace))
         self.assertFalse(any(event[0] in ('listen', 'voice_input') for event in trace))
 
-    def test_cleanup_checkpoint_pumps_ros_without_asr_tts_or_new_tasks(self):
+    def test_cleanup_checkpoint_pumps_ros_without_playback_or_new_tasks(self):
         callbacks = []
         trace = []
         def executor(proposal, registry, context, announce, checkpoint, microphone, trace, cleanup_checkpoint):
@@ -705,12 +702,11 @@ class DialogueTests(unittest.TestCase):
                          ['播放小星星', '再播放一首', '退出语音助手'])
         self.assertEqual(len([event for event in trace if event == ('tts', '接下来，你还想让我帮你做些什么呢？')]), 2)
 
-    def test_sdk_bridge_never_publishes_asr_and_closes_when_dialogue_exits(self):
+    def test_sdk_bridge_closes_when_dialogue_exits(self):
         from unittest.mock import Mock
         bridge = Mock()
         bridge.service_name = '/botbuddy/PlayTts'
         self.dialogue(['你好', '退出语音助手'], [{'reply': '你好。', 'tasks': []}], bridge=bridge)
-        bridge.publish_asr.assert_not_called()
         bridge.start.assert_called_once()
         bridge.close.assert_called_once()
         self.assertTrue(bridge.drain.called)
@@ -785,40 +781,6 @@ class DialogueTests(unittest.TestCase):
             agent_messages=self.agent_messages(final='天际线灯已打开。'))
         self.assertIn(('tts', '灯的实际状态尚未确认。'), trace)
         self.assertFalse(any(k == 'tts' and '已打开' in v for k, v in trace))
-
-
-CONFIG = {'endpoint': 'https://example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions',
-          'api_key': 'test-only', 'model': MODEL}
-
-
-class AsrTests(unittest.TestCase):
-    def test_new_model_uses_native_endpoint_and_real_name_vocabulary(self):
-        url, body = request_payload('data:audio/wav;base64,AA==', CONFIG, NEW_MODEL,
-                                    ['餐桌灯', '天际线灯', '天际线灯', '长' * 16])
-        self.assertTrue(url.endswith('/api/v1/services/aigc/multimodal-generation/generation'))
-        self.assertEqual(body['parameters']['vocabulary'], {'餐桌灯': 4, '天际线灯': 4})
-        self.assertEqual(body['input']['messages'][-1]['content'][0]['type'], 'input_audio')
-        self.assertLessEqual(len(body['input']['messages'][0]['content'][0]['text']), 400)
-
-    def test_old_model_keeps_compatible_contract(self):
-        url, body = request_payload('audio', CONFIG, MODEL, ['天际线灯'])
-        self.assertEqual(url, CONFIG['endpoint'])
-        self.assertEqual(body['model'], MODEL)
-        self.assertNotIn('parameters', body)
-
-    def test_new_response_text_is_parsed(self):
-        response = Mock()
-        response.read.return_value = json.dumps({'output': {'text': '关闭天际线灯。'}})
-        with patch('botbuddy.providers.qianwen.asr.urllib.request.build_opener') as opener:
-            opener.return_value.open.return_value.__enter__.return_value = response
-            self.assertEqual(recognize('audio', CONFIG, NEW_MODEL), '关闭天际线灯。')
-
-    def test_model_permission_failure_does_not_fallback_or_retry(self):
-        with patch('botbuddy.providers.qianwen.asr.urllib.request.build_opener') as opener:
-            opener.return_value.open.side_effect = urllib.error.HTTPError('url', 403, 'blocked', {}, None)
-            with self.assertRaises(AsrError):
-                recognize('audio', CONFIG, NEW_MODEL)
-            opener.return_value.open.assert_called_once()
 
 
 class GroundingTests(unittest.TestCase):

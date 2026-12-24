@@ -9,19 +9,16 @@ import urllib.error
 from unittest.mock import MagicMock, Mock, patch
 
 from botbuddy.providers.errors import (
-    AsrError, AsrNetworkError, ProviderNetworkError, TtsError, TtsNetworkError,
-    is_network_error,
+    ProviderNetworkError, TtsError, TtsNetworkError, is_network_error,
 )
-from botbuddy.providers.qianwen.asr import recognize
 from botbuddy.providers.qianwen.llm import request_message
 from botbuddy.providers.qianwen.tts import synthesize_wav
 
 
 SECRET = 'private-network-error-canary'
 CONFIG = {'endpoint': 'https://example.invalid/' + SECRET, 'api_key': SECRET,
-          'model': 'qwen3-asr-flash', 'role': 'tts', 'voice': 'test'}
+          'model': 'qwen-audio-3.1-tts-flash', 'role': 'tts', 'voice': 'test'}
 PROVIDERS = (
-    ('asr', lambda: recognize(SECRET, CONFIG), AsrNetworkError, AsrError),
     ('llm', lambda: request_message([], CONFIG), ProviderNetworkError, Exception),
     ('tts', lambda: synthesize_wav('测试。', CONFIG), TtsNetworkError, TtsError),
 )

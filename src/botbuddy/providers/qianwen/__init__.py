@@ -1,8 +1,8 @@
 """组装百炼语音和文本模型配置，并将各类请求分派到对应协议实现。"""
 import re
 from functools import lru_cache
-from .protocols import MULTIMODAL, SYNTHESIZER, speech_protocol
-from botbuddy.config.storage import SetupError
+from .protocols import MULTIMODAL, SYNTHESIZER, tts_protocol
+from botbuddy.config.storage import SetupError, application_directory, read_config
 
 # 对应 3.1 Flash 的音色表。普通话和英语省略提示，保加利亚语使用专用音色。
 LANGUAGES = {
@@ -14,6 +14,8 @@ LANGUAGES = {
     'ar': ('阿拉伯语', 'ar'), 'bg': ('保加利亚语', 'other'),
     'ru': ('俄语', 'ru'), 'th': ('泰语', 'th'),
 }
+TTS_MODEL = 'qwen-audio-3.1-tts-flash'
+MULTILINGUAL = {'zh', 'yue', 'sh', 'ne', 'cq', 'sx', 'yn', 'nb', 'gs', 'en', 'ja', 'ko', 'fr', 'de'}
 VOICES = {
     'en': 'David_v3.1', 'ar': 'qwen-audio-3.1-tts-flash-naseem_ar',
     'bg': 'qwen-audio-3.1-tts-flash-zora_bg', 'es': 'qwen-audio-3.1-tts-flash-albor_es',
@@ -21,29 +23,47 @@ VOICES = {
 }
 
 
-def voice_models(settings, dialect):
+def voice_choices(dialect):
+    """按语言合并多语种和专用音色，始终将本语言的默认音色放在首位。"""
+    if not isinstance(dialect, str) or dialect not in LANGUAGES:
+        raise SetupError('不支持的语言或方言，可选 ' + '、'.join(LANGUAGES))
+    catalog = read_config(application_directory() / 'resource/voice' / (TTS_MODEL + '.yaml'), private=False)
+    choices = {}
+    if dialect in MULTILINGUAL:
+        choices.update(catalog.get('multilingual', {}))
+    choices.update(catalog.get(dialect, {}))
+    default = VOICES.get(dialect, 'longanlingxin_v3.1')
+    if default not in choices:
+        raise SetupError('缺少当前语言的默认音色，请检查 BotBuddy 安装包。')
+    return {default: choices[default], **choices}
+
+
+def voice_models(settings, dialect, *, voice=None):
     """语音直传只使用支持 WAV 和工具调用的模型，合成使用同一业务空间。"""
     from .llm import OMNI_MODEL
     if not isinstance(settings, dict):
         raise SetupError('千问配置须为键值对象。')
-    if not isinstance(dialect, str) or dialect not in LANGUAGES:
-        raise SetupError('不支持的语言或方言，可选 ' + '、'.join(LANGUAGES))
+    choices = voice_choices(dialect)
     name, hint = LANGUAGES[dialect]
     llm = build_config('llm', OMNI_MODEL, settings)
-    tts = build_config('tts', 'qwen-audio-3.1-tts-flash', settings,
-                       {'tts_voice': VOICES.get(dialect, 'longanlingxin_v3.1')})
+    if voice is None:
+        voice = next(iter(choices))
+    if not isinstance(voice, str) or voice not in choices:
+        raise SetupError(f'{name}音色无效，请运行 botbuddy onboard --lang {dialect} 重新选择。')
+    tts = build_config('tts', TTS_MODEL, settings, {'tts_voice': voice})
     return dict(llm, dialect=name, language=dialect), dict(tts, language_hint=hint)
 
 
 @lru_cache(maxsize=1)
 def _legacy_voice():
     """为旧配置读取随包模板中的默认音色。"""
-    from botbuddy.config.storage import application_directory, read_config
     return read_config(application_directory() / 'cfg/config.example.yaml', private=False)['tts']['tts_voice']
 
 
 def build_config(role, model, settings, options=None):
     """核对北京地域域名、凭据和模型协议，生成单个角色的请求配置。"""
+    if role not in ('llm', 'tts'):
+        raise SetupError('仅支持对话和语音合成。')
     host = settings.get('api_host', '')
     key = settings.get('api_key', '')
     if not isinstance(host, str):
@@ -56,7 +76,7 @@ def build_config(role, model, settings, options=None):
     endpoint = '/compatible-mode/v1/chat/completions'
     result = {'provider': 'qianwen', 'role': role, 'api_host': host, 'api_key': key, 'model': model}
     if role == 'tts':
-        endpoint = MULTIMODAL if speech_protocol(role, model) == 'multimodal' else SYNTHESIZER
+        endpoint = MULTIMODAL if tts_protocol(model) == 'multimodal' else SYNTHESIZER
         voice = (options or {}).get('tts_voice')
         # 旧版无目录配置沿用随安装保存的默认值；新向导始终保存用户选择的完整 ID。
         if 'models' not in settings:
@@ -82,18 +102,6 @@ def configure(ui, previous):
     return {'api_host': host, 'api_key': key}
 
 
-def recognize(*args, **kwargs):
-    """将独立语音识别请求交给兼容的 ASR 实现。"""
-    from .asr import recognize as call
-    return call(*args, **kwargs)
-
-
-def transcribe_wav(*args, **kwargs):
-    """供独立转写工具处理 WAV，门控会话不经过此入口。"""
-    from .asr import transcribe_wav as call
-    return call(*args, **kwargs)
-
-
 def synthesize_wav(*args, **kwargs):
     """将提示语交给合成模块，返回已校验的 WAV。"""
     from .tts import synthesize_wav as call
@@ -114,20 +122,16 @@ def chat(*args, **kwargs):
 
 def check_connection(role, config):
     """按指定角色发起一次真实请求，检查模型能否完成对应任务。"""
-    if role == 'asr':
-        from pathlib import Path
-        sample = Path(__file__).resolve().parents[4] / 'resource/voice/connection-check.wav'
-        if not transcribe_wav(sample.read_bytes(), config):
-            from botbuddy.providers.errors import AsrError
-            raise AsrError('ASR 未返回示例语音的识别文字。')
-    elif role == 'llm':
+    if role == 'llm':
         tool = {'type': 'function', 'function': {'name': 'connection_check', 'description': '验证连接',
                 'parameters': {'type': 'object', 'properties': {}}}}
         reply = chat([{'role': 'user', 'content': '请调用 connection_check 工具验证连接。'}], [tool], config)
         if not any(call.get('function', {}).get('name') == 'connection_check' for call in reply.get('tool_calls', [])):
             raise SetupError('LLM 没有返回工具调用，请选择支持工具调用的模型。')
-    else:
+    elif role == 'tts':
         synthesize_wav('连接成功。', config)
+    else:
+        raise SetupError('仅支持对话和语音合成。')
 
 
 def list_models(settings):

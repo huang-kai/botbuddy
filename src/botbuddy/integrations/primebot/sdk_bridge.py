@@ -14,7 +14,7 @@ ENDPOINTS = {
 
 
 def sdk_types():
-    """核对机载 PlayTts 和 CommonState 的必需字段，不依赖转写消息类型。"""
+    """核对机载 PlayTts 和 CommonState 的必需字段。"""
     try:
         from aimdk_msgs.msg import CommonState
         from aimdk_msgs.srv import PlayTts

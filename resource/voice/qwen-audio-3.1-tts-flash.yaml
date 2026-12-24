@@ -1,0 +1,86 @@
+# 门控会话的系统音色。仅收录官方明确标注支持当前语言的条目。
+# https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list#qwen-tts31-voices
+# multilingual 为普通话、八种方言、英语及日、韩、法、德语共用。Bella 支持中英文。
+multilingual:
+  longanhuan_v3.1: 龙安欢 · 女声
+  longanlingxin_v3.1: 龙安灵心 · 女声
+  longanfengyue_v3.1: 龙安风悦 · 女声
+  xunanchuan_v3.1: 许南川 · 男声
+zh:
+  yuxiaoyun_v3.1: 于小云 · 女声
+  qiaoxiaojiao_v3.1: 乔小娇 · 女声
+  xiaxiaochen_v3.1: 夏小晨 · 女声
+  anmingyuan_v3.1: 安明远 · 男声
+  wenhuaiqing_v3.1: 温怀清 · 女声
+  anxiaolan_v3.1: 安小岚 · 女声
+  xieshurou_v3.1: 谢舒柔 · 女声
+  baiqinglan_v3.1: 白清岚 · 女声
+  xuyuyuan_v3.1: 许玉远 · 女声
+  anruorou_v3.1: 安若柔 · 女声
+  wenhuaizhi_v3.1: 闻怀之 · 女声
+  xiaoxingzhi_v3.1: 萧行之 · 女声
+  guyunshu_v3.1: 顾云舒 · 女声
+  huozhuoshi_v3.1: 霍拙石 · 男声
+  yeqinghe_v3.1: 叶清禾 · 女声
+  yunhuanhuan_v3.1: 云欢欢 · 女声
+  xuxiaoqiao_v3.1: 徐小俏 · 女声
+  baianran_v3.1: 白安然 · 女声
+  xuyanchu_v3.1: 许言初 · 女声
+  yezhiqing_v3.1: 叶知晴 · 女声
+  andi_v3.1: 安迪 · 男声
+  anyuqing_v3.1: 安语晴 · 女声
+  linxiaoling_v3.1: 林小灵 · 女声
+  longfeifei_v3.1: 龙菲菲 · 女声
+  longjing_v3.1: 龙婧 · 女声
+  longqiang_v3.1: 龙嫱 · 女声
+  longyan_v3.1: 龙颜 · 女声
+  longxiaobai_v3.1: 龙小白 · 女声
+  longyue_v3.1: 龙悦 · 女声
+  longcheng_v3.1: 龙橙 · 男声
+  longlaotie_v3.1: 龙老铁 · 男声
+  longshao_v3.1: 龙邵 · 男声
+  longshu_v3.1: 龙书 · 男声
+  longze_v3.1: 龙泽 · 男声
+  longhao_v3.1: 龙浩 · 男声
+  longjin_v3.1: 龙津 · 男声
+  longnan_v3.1: 龙楠 · 男声
+  longshuo_v3.1: 龙硕 · 男声
+  longtian_v3.1: 龙天 · 男声
+  longxiaocheng_v3.1: 龙小诚 · 男声
+  longke_v3.1: 龙可 · 儿童声
+  loongbella_v3.1: Bella · 女声
+en:
+  Emily_v3.1: Emily · 女声
+  Luna_v3.1: Luna · 女声
+  Eric_v3.1: Eric · 男声
+  Luca_v3.1: Luca · 男声
+  Abby_v3.1: Abby · 女声
+  Annie_v3.1: Annie · 女声
+  Ava_v3.1: Ava · 女声
+  Beth_v3.1: Beth · 女声
+  Betty_v3.1: Betty · 女声
+  Cally_v3.1: Cally · 女声
+  Cindy_v3.1: Cindy · 女声
+  Donna_v3.1: Donna · 女声
+  Andy_v3.1: Andy · 男声
+  Brian_v3.1: Brian · 男声
+  David_v3.1: David · 男声
+  loongbella_v3.1: Bella · 女声
+ja:
+  qwen-audio-3.1-tts-flash-nagi_ja: Nagi · 男声
+ko:
+  qwen-audio-3.1-tts-flash-haneul_ko: Haneul · 男声
+fr:
+  qwen-audio-3.1-tts-flash-aube_fr: Aube · 女声
+de:
+  qwen-audio-3.1-tts-flash-lerche_de: Lerche · 女声
+es:
+  qwen-audio-3.1-tts-flash-albor_es: Albor · 男声
+ar:
+  qwen-audio-3.1-tts-flash-naseem_ar: Naseem · 男声
+bg:
+  qwen-audio-3.1-tts-flash-zora_bg: Zora · 男声
+ru:
+  qwen-audio-3.1-tts-flash-veter_ru: Veter · 男声
+th:
+  qwen-audio-3.1-tts-flash-sailom_th: Sailom · 男声

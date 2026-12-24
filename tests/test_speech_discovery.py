@@ -12,10 +12,6 @@ SETTINGS = {'api_host': 'demo.cn-beijing.maas.aliyuncs.com', 'api_key': 'test-ke
 class DiscoveryTests(unittest.TestCase):
     def test_catalog_accepts_namespaces_and_only_offers_callable_entries(self):
         rows = [
-            ('qwen-audio-4.2-asr-flash-2030-01-01', 'ASR', []),
-            ('qwen3-asr-flash-realtime', 'Realtime-ASR', []),
-            ('fun-asr-realtime', 'Realtime-ASR', []),
-            ('asr-file-only', 'ASR', []),
             ('vendor/chat', 'TG', ['function-calling']),
             ('writer-only', 'TG', []),
             ('MiniMax/speech-2.8-hd', 'TTS', []),
@@ -27,7 +23,7 @@ class DiscoveryTests(unittest.TestCase):
         with patch('urllib.request.build_opener') as build:
             build.return_value.open.return_value = response
             actual = catalog.list_models(SETTINGS)
-        self.assertEqual(actual['asr'], [r[0] for r in rows[:3]])
+        self.assertEqual(set(actual), {'llm', 'tts'})
         self.assertEqual(actual['llm'], ['vendor/chat'])
         self.assertEqual(actual['tts'], [r[0] for r in rows[-3:]])
 

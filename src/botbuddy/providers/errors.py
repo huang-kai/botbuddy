@@ -6,28 +6,20 @@ import ssl
 import urllib.error
 
 
-class AsrError(Exception):
-    pass
-
-
 class TtsError(Exception):
-    pass
+    """语音合成失败或音频无效。"""
 
 
 class ProviderNetworkError(Exception):
     """请求因网络传输失败；不包含 HTTP 权限、配额或服务端错误。"""
 
 
-class AsrNetworkError(AsrError, ProviderNetworkError):
-    pass
-
-
 class TtsNetworkError(TtsError, ProviderNetworkError):
-    pass
+    """合成过程中发生网络传输错误。"""
 
 
 def is_network_error(error):
-    # HTTPError 继承 URLError，但收到 HTTP 响应不能据此判断用户断网。
+    """识别传输中断与超时，区分服务端已经返回的 HTTP 错误。"""
     if isinstance(error, urllib.error.HTTPError):
         return False
     reason = error.reason if isinstance(error, urllib.error.URLError) else error

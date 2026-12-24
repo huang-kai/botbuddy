@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 import wave
 
-from .protocols import speech_protocol, tts_request
+from .protocols import tts_protocol, tts_request
 from botbuddy.core.timing import measure
 from botbuddy.providers.errors import TtsError, TtsNetworkError, is_network_error
 from botbuddy.voice.audio_format import MAX_BYTES, validate_wav
@@ -67,7 +67,7 @@ def synthesize_wav(text, config=None):
         config = load_model('tts')
     if config.get('role') != 'tts':
         raise TtsError('请提供选定 TTS 模型的配置。')
-    if speech_protocol('tts', config['model']) == 'qwen-ws':
+    if tts_protocol(config['model']) == 'qwen-ws':
         from . import realtime
         try:
             return normalize_wav(realtime.synthesize(config['api_host'], config['api_key'], config['model'],

@@ -332,8 +332,8 @@ class ModelTests(unittest.TestCase):
     def test_provider_host_validation_and_role_specific_configurations(self):
         from botbuddy.providers.qianwen import build_config
         settings = {'api_host': 'https://demo.cn-beijing.maas.aliyuncs.com/', 'api_key': 'test-key'}
-        models = {'asr': ['fixture-asr'], 'llm': ['fixture-chat'], 'tts': ['fixture-voice']}
-        for role in ('asr', 'llm', 'tts'):
+        models = {'llm': ['fixture-chat'], 'tts': ['fixture-voice']}
+        for role in ('llm', 'tts'):
             config = build_config(role, models[role][0], settings)
             self.assertEqual(config['role'], role)
             self.assertEqual(config['api_key'], 'test-key')
@@ -342,20 +342,18 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(config['endpoint'].endswith('/audio/tts/SpeechSynthesizer'))
         for host in ('http://dashscope.aliyuncs.com', 'attacker.example', 'dashscope.aliyuncs.com/path'):
             with self.assertRaises(SetupError):
-                build_config('asr', models['asr'][0], dict(settings, api_host=host))
+                build_config('llm', models['llm'][0], dict(settings, api_host=host))
         with self.assertRaises(SetupError):
-            build_config('asr', models['asr'][0], dict(settings, api_key=''))
+            build_config('llm', models['llm'][0], dict(settings, api_key=''))
 
-    def test_three_capability_checks_report_independent_results_without_secrets(self):
+    def test_chat_and_tts_checks_report_independent_results_without_secrets(self):
         from botbuddy.config.models import check_model
         from botbuddy.config.storage import load_app_config
-        with patch('botbuddy.providers.qianwen.asr.recognize', side_effect=RuntimeError('secret')), \
-                patch('botbuddy.providers.qianwen.llm.chat', return_value={
-                    'tool_calls': [{'function': {'name': 'connection_check'}}]}) as llm, patch('botbuddy.providers.qianwen.tts.synthesize_wav') as tts:
+        with patch('botbuddy.providers.qianwen.llm.chat', side_effect=RuntimeError('secret')) as llm, \
+                patch('botbuddy.providers.qianwen.tts.synthesize_wav') as tts:
             result = check_model(load_app_config(), {'qianwen': {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only'}})
-        self.assertIn('RuntimeError', result['ASR'])
+        self.assertIn('RuntimeError', result['LLM'])
         self.assertNotIn('secret', str(result))
-        self.assertEqual(result['LLM'], 'ok')
         self.assertEqual(result['TTS'], 'ok')
         llm.assert_called_once()
         tts.assert_called_once()
@@ -365,10 +363,10 @@ class ModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, BOTBUDDY_HOME=temp):
             old = get_data_directory() / 'cfg/model.yaml'
             write_config(old, {'provider': 'qianwen', 'api_host': 'dashscope.aliyuncs.com', 'api_key': 'test-only',
-                               'model': 'qwen-audio-3.1-asr-flash', 'tts_voice': 'Cherry'})
-            self.assertEqual(load_model('asr')['model'], 'qwen-audio-3.1-asr-flash')
+                               'llm_model': 'qwen-plus', 'tts_voice': 'Cherry'})
+            self.assertEqual(load_model('llm')['model'], 'qwen-plus')
             config = read_config(get_data_directory() / 'cfg/config.yaml')
-            self.assertEqual(config['asr']['model'], 'qianwen:qwen-audio-3.1-asr-flash')
+            self.assertEqual(config['llm']['model'], 'qianwen:qwen-plus')
             self.assertEqual(config['tts']['tts_voice'], 'Cherry')
             self.assertEqual(load_model('tts')['voice'], 'Cherry')
             self.assertNotIn('api_key', str(config))
@@ -381,12 +379,12 @@ class ModelTests(unittest.TestCase):
         from botbuddy.config.models import load_model
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, BOTBUDDY_HOME=temp):
             config_file, providers_file = get_data_directory() / 'cfg/config.yaml', get_data_directory() / 'cfg/providers.yaml'
-            write_config(config_file, {'asr': 'qianwen:qwen-audio-3.1-asr-flash', 'tts': {'tts_voice': 'Cherry'}})
+            write_config(config_file, {'llm': 'qianwen:qwen-plus', 'tts': {'tts_voice': 'Cherry'}})
             write_config(providers_file, {'qianwen': {'api_host': 'demo.cn-beijing.maas.aliyuncs.com', 'api_key': 'test-only'}})
             before = config_file.read_bytes(), providers_file.read_bytes()
-            self.assertEqual(load_model('asr')['model'], 'qwen-audio-3.1-asr-flash')
-            self.assertEqual(load_model('asr', 'qwen3-asr-flash')['model'], 'qwen3-asr-flash')
-            self.assertEqual(load_model('asr', 'qianwen:qwen3-asr-flash')['model'], 'qwen3-asr-flash')
+            self.assertEqual(load_model('llm')['model'], 'qwen-plus')
+            self.assertEqual(load_model('llm', 'qwen-turbo')['model'], 'qwen-turbo')
+            self.assertEqual(load_model('llm', 'qianwen:qwen-turbo')['model'], 'qwen-turbo')
             self.assertEqual(load_model('tts')['voice'], 'Cherry')
             self.assertTrue(load_model('llm')['endpoint'].startswith('https://demo.'))
             self.assertEqual((config_file.read_bytes(), providers_file.read_bytes()), before)
@@ -760,7 +758,6 @@ print('BUNDLE_UPGRADE_OK')
 class OnboardingTests(unittest.TestCase):
     def setUp(self):
         query = patch('botbuddy.providers.qianwen.list_models', return_value={
-            'asr': ['qwen3-asr-flash', 'qwen-audio-3.1-asr-flash'],
             'llm': ['qwen-plus'], 'tts': ['qwen-audio-3.0-tts-plus']})
         query.start()
         self.addCleanup(query.stop)
@@ -775,10 +772,10 @@ class OnboardingTests(unittest.TestCase):
         ui.ask.side_effect = ['dashscope.aliyuncs.com', 'secret-for-test', 'dashscope.aliyuncs.com', 'secret-for-test']
         ui.confirm.return_value = True
         ui.choose.return_value = 0
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'BOTBUDDY_HOME': temp}), patch('botbuddy.config.models.check_model', side_effect=[{'ASR': 'failed', 'LLM': 'ok', 'TTS': 'ok'}, {'ASR': 'ok', 'LLM': 'ok', 'TTS': 'ok'}]):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'BOTBUDDY_HOME': temp}), patch('botbuddy.config.models.check_model', side_effect=[{'LLM': 'failed', 'TTS': 'ok'}, {'LLM': 'ok', 'TTS': 'ok'}]):
             configure_model(ui)
             saved = read_config(get_data_directory() / 'cfg/config.yaml')
-            self.assertEqual(saved['asr']['model'], 'qianwen:qwen3-asr-flash')
+            self.assertEqual(saved['llm']['model'], 'qianwen:qwen-plus')
             self.assertNotIn('secret-for-test', str(saved))
             self.assertEqual(read_config(get_data_directory() / 'cfg/providers.yaml')['qianwen']['api_key'], 'secret-for-test')
         self.assertNotIn('secret-for-test', str(ui.info.call_args_list))

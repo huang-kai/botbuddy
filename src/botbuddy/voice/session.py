@@ -239,7 +239,7 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
                     executed = False
                     while proposal['tasks']:
                         if not confirmed:
-                            # 没有独立转写时不拿模型拟定的目标充当用户原话，交由技能保守询问。
+                            # 录音规划只有候选参数。原话字段留空，交由技能核对目标。
                             question = confirmation_for(proposal, registry, '', skill_context, dialect=dialect)
                             if question:
                                 pending_plan = proposal

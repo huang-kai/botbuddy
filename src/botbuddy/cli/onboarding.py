@@ -64,17 +64,17 @@ def configure_robot(ui):
 
 
 def onboard(ui, *, dialect='zh', choose_language=True):
-    """引导用户完成连接和语言选择，再依次运行所选技能自己的配置向导。"""
+    """引导用户配置连接、语言和音色，再依次运行所选技能自己的配置向导。"""
     from botbuddy import __version__
-    ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 交互语言 → 技能配置')
+    ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 交互语言与音色 → 技能配置')
     ui.info('方向键移动，空格多选，回车确认；Ctrl+C 可取消并保留已完成步骤。')
     configure_robot(ui)
     ui.header('1 / 3 · 模型服务')
     connection = ui.confirm('配置模型服务？', default=True)
     if connection:
         configure_voice_models(ui, dialect)
-    ui.header('2 / 3 · 交互语言')
-    if not choose_language or connection or ui.confirm('修改交互语言？', default=False):
+    ui.header('2 / 3 · 交互语言与音色')
+    if not choose_language or connection or ui.confirm('修改交互语言或音色？', default=False):
         from botbuddy.config.models import configure_language
         configure_language(ui, dialect, choose_language)
     ui.header('3 / 3 · 安装与配置技能', '技能自行提供配置步骤，使用相同的交互界面')

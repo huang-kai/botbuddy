@@ -162,7 +162,6 @@ class ModelConfigurationTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
         query = patch('botbuddy.providers.qianwen.list_models', return_value={
-            'asr': ['qwen3-asr-flash', 'qwen-audio-3.1-asr-flash'],
             'llm': ['qwen-plus'], 'tts': ['qwen-audio-3.0-tts-plus']})
         self.query = query.start()
         self.addCleanup(query.stop)
@@ -176,14 +175,13 @@ class ModelConfigurationTests(unittest.TestCase):
     def test_setup_saves_role_selections_and_secrets_in_separate_files(self):
         from botbuddy.config.models import configure_model, load_model
         ui = Mock()
-        ui.choose.side_effect = [0, 1, 0, 0, 3]
+        ui.choose.side_effect = [0, 0, 0, 3]
         ui.ask.side_effect = ['dashscope.aliyuncs.com', 'private-test-key', 'Cherry']
         ui.confirm.return_value = False
         write_config(config_path('config.yaml'), {'tts': {'tts_voice': 'Cherry'}})
         configure_model(ui)
         config = read_config(config_path('config.yaml'))
         providers = read_config(config_path('providers.yaml'))
-        self.assertEqual(config['asr']['model'], 'qianwen:qwen-audio-3.1-asr-flash')
         self.assertEqual(config['llm']['model'], 'qianwen:qwen-plus')
         self.assertEqual(config['tts'], {'model': 'qianwen:qwen-audio-3.0-tts-plus', 'tts_voice': 'Cherry'})
         self.assertNotIn('private-test-key', str(config))
@@ -192,32 +190,29 @@ class ModelConfigurationTests(unittest.TestCase):
         self.assertEqual(providers['qianwen']['api_key'], 'private-test-key')
         self.assertNotIn('tts_voice', providers['qianwen'])
         self.assertEqual(config_path('providers.yaml').stat().st_mode & 0o777, 0o600)
-        self.assertEqual(load_model('asr')['model'], 'qwen-audio-3.1-asr-flash')
         self.assertEqual(load_model('tts')['voice'], 'Cherry')
         self.assertEqual([(call[0], call.args[0]) for call in ui.method_calls if call[0] in ('choose', 'ask')], [
             ('choose', '模型 provider'), ('ask', '千问北京地域 API Host'), ('ask', '千问 API Key'),
-            ('choose', 'ASR 模型'), ('choose', 'LLM 模型'), ('choose', 'TTS 模型'), ('choose', 'TTS 音色'), ('ask', '当前模型的音色 ID')])
-        self.assertEqual(providers['qianwen']['models']['asr'],
-                         ['qwen3-asr-flash', 'qwen-audio-3.1-asr-flash'])
+            ('choose', 'LLM 模型'), ('choose', 'TTS 模型'), ('choose', 'TTS 音色'), ('ask', '当前模型的音色 ID')])
+        self.assertEqual(providers['qianwen']['models'], self.query.return_value)
 
     def test_cloud_catalog_replaces_old_yaml_choices_and_validates_runtime(self):
         from botbuddy.config.models import configure_model, load_model
         settings = {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'private-test-key',
-                    'models': {'asr': ['qwen-audio-3.1-asr-flash'],
-                               'llm': ['fixture-chat', 'qwen-plus']}}
+                    'models': {'llm': ['fixture-chat', 'qwen-plus']}}
         write_config(config_path('providers.yaml'), {'qianwen': settings})
         ui = Mock()
         ui.choose.return_value = 0
         ui.ask.side_effect = ['dashscope.aliyuncs.com', 'private-test-key', 'fresh-model-voice']
         ui.confirm.return_value = False
-        self.query.return_value = {'asr': ['fresh-asr'], 'llm': ['fresh-chat'], 'tts': ['fresh-voice']}
+        self.query.return_value = {'llm': ['fresh-chat'], 'tts': ['fresh-voice']}
         configure_model(ui)
-        self.assertEqual(ui.choose.call_args_list[1].args[1], ['fresh-asr'])
-        self.assertEqual(ui.choose.call_args_list[2].args[1], ['fresh-chat'])
+        self.assertEqual(ui.choose.call_args_list[1].args[1], ['fresh-chat'])
+        self.assertEqual(ui.choose.call_args_list[2].args[1], ['fresh-voice'])
         self.assertEqual(load_model('llm')['model'], 'fresh-chat')
         self.assertEqual(load_model('tts')['model'], 'fresh-voice')
         with self.assertRaises(SetupError):
-            load_model('asr', 'qwen3-asr-flash')
+            load_model('llm', 'qwen-plus')
 
     def test_switch_to_31_plus_saves_the_matching_voice_before_verification(self):
         from botbuddy.config.models import configure_model
@@ -225,10 +220,10 @@ class ModelConfigurationTests(unittest.TestCase):
         ui.choose.return_value = 0
         ui.ask.side_effect = ['dashscope.aliyuncs.com', 'private-test-key']
         ui.confirm.return_value = True
-        self.query.return_value = {'asr': ['qwen3-asr-flash'], 'llm': ['qwen-plus'], 'tts': ['qwen-audio-3.1-tts-plus']}
+        self.query.return_value = {'llm': ['qwen-plus'], 'tts': ['qwen-audio-3.1-tts-plus']}
         def verify(config, providers):
             self.assertEqual(config['tts']['tts_voice'], 'longanlingxin_v3.1')
-            return {'ASR': 'ok', 'LLM': 'ok', 'TTS': 'ok'}
+            return {'LLM': 'ok', 'TTS': 'ok'}
         with patch('botbuddy.config.models.check_model', side_effect=verify):
             configure_model(ui)
         self.assertEqual(read_config(config_path('config.yaml'))['tts'], {
@@ -240,16 +235,16 @@ class ModelConfigurationTests(unittest.TestCase):
         from botbuddy.config.storage import load_app_config
         from botbuddy.providers.errors import TtsError
         error = 'TTS HTTP 400；请核对北京地域密钥、模型权限和配额。'
-        with patch('botbuddy.providers.qianwen.check_connection', side_effect=[None, None, TtsError(error)]):
+        with patch('botbuddy.providers.qianwen.check_connection', side_effect=[None, TtsError(error)]):
             result = check_model(load_app_config(), {'qianwen': {
                 'api_host': 'dashscope.aliyuncs.com', 'api_key': 'private-test-key'}})
-        self.assertEqual(result, {'ASR': 'ok', 'LLM': 'ok', 'TTS': error})
+        self.assertEqual(result, {'LLM': 'ok', 'TTS': error})
         self.assertNotIn('private-test-key', str(result))
 
     def test_bad_model_catalog_is_rejected_without_displaying_credentials(self):
         from botbuddy.config.models import provider_models
-        for models in ('private-test-key', {'asr': []}, {'asr': 'private-test-key'},
-                       {'asr': [123]}, {'asr': ['same', 'same']}, {'llm': ['bad:model']},
+        for models in ('private-test-key', {'llm': []}, {'llm': 'private-test-key'},
+                       {'llm': [123]}, {'llm': ['same', 'same']}, {'llm': ['bad:model']},
                        {'other': ['private-test-key']}):
             with self.subTest(models=models):
                 with self.assertRaises(SetupError) as result:
@@ -260,7 +255,7 @@ class ModelConfigurationTests(unittest.TestCase):
         from botbuddy.config.models import configure_model
         write_config(config_path('providers.yaml'), {
             'qianwen': {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'existing-test-key'}})
-        write_config(config_path('config.yaml'), {'asr': {'model': 'qianwen:qwen3-asr-flash'}})
+        write_config(config_path('config.yaml'), {'llm': {'model': 'qianwen:test-chat'}})
         before = {name: config_path(name).read_bytes() for name in ('config.yaml', 'providers.yaml')}
         ui = Mock()
         ui.choose.side_effect = [0, KeyboardInterrupt]
@@ -272,14 +267,14 @@ class ModelConfigurationTests(unittest.TestCase):
         for name, content in before.items():
             self.assertEqual(config_path(name).read_bytes(), content)
 
-    def test_mixed_providers_route_each_role_and_tts_cache_uses_selected_model(self):
+    def test_registered_provider_routes_chat_and_tts_cache_uses_selected_model(self):
         import io
         import sys
         from types import ModuleType
         import wave
         from botbuddy.config.models import load_model
         from botbuddy.config.storage import load_app_config
-        from botbuddy.providers import PROVIDERS, transcribe_wav
+        from botbuddy.providers import PROVIDERS
         from botbuddy.core.planner import plan
         from botbuddy.voice.speech_cache import SpeechCache
         sample = io.BytesIO()
@@ -295,12 +290,8 @@ class ModelConfigurationTests(unittest.TestCase):
         config.update(llm={'model': 'test_only:chat'}, tts={'model': 'test_only:voice-a'})
         write_config(config_path('config.yaml'), config)
         write_config(config_path('providers.yaml'), {
-            'qianwen': {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'asr-only'},
             'test_only': {'key_secret': 'other-only', 'models': {'llm': ['chat'], 'tts': ['voice-a', 'voice-b']}}})
-        with patch.dict(PROVIDERS, test_only=adapter.__name__), patch.dict(sys.modules, {adapter.__name__: adapter}), \
-                patch('botbuddy.providers.qianwen.transcribe_wav', return_value='识别成功') as asr:
-            self.assertEqual(transcribe_wav(b'test'), '识别成功')
-            self.assertEqual(asr.call_args.args[1]['api_key'], 'asr-only')
+        with patch.dict(PROVIDERS, test_only=adapter.__name__), patch.dict(sys.modules, {adapter.__name__: adapter}):
             registry = Mock(skills={}, catalog=Mock(return_value=[]))
             self.assertEqual(plan('测试', registry), {'reply': '测试', 'tasks': []})
             self.assertEqual(adapter.chat.call_args.args[2]['key_secret'], 'other-only')
@@ -315,17 +306,17 @@ class ModelConfigurationTests(unittest.TestCase):
 
     def test_invalid_selection_and_missing_provider_fail_without_exposing_credentials(self):
         from botbuddy.config.models import load_model
-        write_config(config_path('providers.yaml'), {'qianwen': {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'private-test-key', 'models': {'asr': ['qwen3-asr-flash']}}})
-        for reference in (None, 123, 'qwen3-asr-flash', 'unknown:model', 'qianwen:unknown', 'qianwen:qwen-plus'):
+        write_config(config_path('providers.yaml'), {'qianwen': {'api_host': 'dashscope.aliyuncs.com', 'api_key': 'private-test-key', 'models': {'llm': ['test-chat']}}})
+        for reference in (None, 123, 'test-chat', 'unknown:model', 'qianwen:unknown', 'qianwen:qwen-plus'):
             with self.subTest(reference=reference):
-                write_config(config_path('config.yaml'), {'asr': {'model': reference}})
+                write_config(config_path('config.yaml'), {'llm': {'model': reference}})
                 with self.assertRaises(SetupError) as error:
-                    load_model('asr')
+                    load_model('llm')
                 self.assertNotIn('private-test-key', str(error.exception))
-        write_config(config_path('config.yaml'), {'asr': {'model': 'qianwen:qwen3-asr-flash'}})
+        write_config(config_path('config.yaml'), {'llm': {'model': 'qianwen:test-chat'}})
         config_path('providers.yaml').unlink()
         with self.assertRaisesRegex(SetupError, '尚未配置'):
-            load_model('asr')
+            load_model('llm')
 
     def test_tts_options_do_not_override_provider_credentials_and_cache_tracks_voice(self):
         from botbuddy.config.models import load_model
