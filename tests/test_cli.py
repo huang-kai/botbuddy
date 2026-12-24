@@ -73,6 +73,7 @@ class CliTests(unittest.TestCase):
             run(['onboard'])
             self.assertEqual(read_config(config_path('config.yaml'))['voice']['dialect'], 'zh')
             self.assertIn('普通话', ui.choose.call_args.args[1][0])
+            self.assertIn('cfg/slots.yaml', str(ui.info.call_args_list))
             cloud.assert_not_called()
 
     def test_onboard_select_language_without_reentering_key_then_override_once(self):

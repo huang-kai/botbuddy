@@ -169,6 +169,8 @@ def configure_language(ui, dialect, choose_language):
     app.setdefault('voice', {})['dialect'] = dialect
     write_config(config, app)
     ui.info(f'已选择{LANGUAGES[dialect][0]}。允许混合语言输入，回复固定使用所选语言。')
+    if dialect == 'zh':
+        ui.info('普通话意图识别 Beta 随技能的 cfg/slots.yaml 自动启用。没有槽位配置的技能继续使用普通 Agent。')
 
 
 def configure_model(ui):

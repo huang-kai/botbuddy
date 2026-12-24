@@ -7,6 +7,7 @@ from botbuddy.config.storage import SetupError
 from botbuddy.core.engine import Context, validate_plan, exclusive_interaction
 from botbuddy.providers import chat
 from botbuddy.providers.http import planning_connection
+from botbuddy.skills.slots import voice_intents
 
 SYSTEM = '''你是 BotBuddy 机器人应用 Agent，使用已发现的 Agent Skills 完成用户请求。
 目录只有名称、描述和位置。先通过 read_skill_file 读取选中技能的 SKILL.md，遵循其中步骤；
@@ -32,10 +33,10 @@ after 只引用本批次任务；前一批已完成时，下一批任务不再�
 '''
 
 ACTION_PROMISE = re.compile(
-    r'(?:^|[，,。！!；;\n])\s*(?:我(?:们)?|机器人|系统)?'
+    r'(?:^|[，,。！!；;\n]|(?<=灯))\s*(?:我(?:们)?|机器人|系统)?'
     r'(?:现在)?(?:正在|已经|已|即将|将要|将|会|这就|马上|立刻|立即|现在|来)'
-    r'(?:为你|帮你|先|重新|再次|成功)*'
-    r'(?:启动|开启|打开|关闭|停止|暂停|恢复|播放|执行|设置|切换|调整|调节|调高|调低|连接|运行|'
+    r'(?:为[你您]|帮[你您]|给[你您]|先|重新|再次|成功)*'
+    r'(?:启动|开启|打开|关闭|关掉|[开关]灯|停止|暂停|恢复|播放|搜索|执行|设置|切换|调整|调节|调高|调低|连接|运行|'
     r'(?:开始|继续)(?!(?:为你|帮你)?(?:介绍|解释|说明|回答|讲解|分析|讨论|举例)))')
 
 
@@ -87,6 +88,8 @@ class AgentState:
     failed: bool = False
     corrected_promise: bool = False
     tool_ids: set = field(default_factory=set)
+    intents: dict = field(default_factory=dict)
+    followup: bool = False
 
 
 class Proposal(dict):
@@ -94,6 +97,9 @@ class Proposal(dict):
         super().__init__(value)
         self.state, self.call_id = state, call_id
         self.control = control
+        self.single_intent = False
+        self.slot_confirmations = {}
+        self.require_confirmation = False
 
 
 def tool_result(state, call_id, result):
@@ -136,6 +142,8 @@ def advance(state, registry, voice_commands=()):
         checking = '确认' in voice_commands
         tools = [] if checking else TOOLS
         if direct:
+            if state.intents:
+                tools = [*(intent.tool for intent in state.intents.values()), *tools]
             tools = [*tools, {'type': 'function', 'function': {
                 'name': 'voice_control', 'description': '用户用任意语言明确要求退出助手，或在待确认时明确确认、取消，必须直接调用此工具。仅静音或纯噪声选无有效语音。',
                 'parameters': {'type': 'object', 'properties': {'words': {'type': 'string', 'enum': list(voice_commands)}},
@@ -171,15 +179,34 @@ def advance(state, registry, voice_commands=()):
             raise ValueError('工具调用编号或类型无效')
         state.tool_ids.add(call_id)
         function = call.get('function', {})
-        args = json.loads(function.get('arguments', '{}'))
         name = function.get('name')
+        intent = state.intents.get(name) if direct else None
+        try:
+            args = json.loads(function.get('arguments', '{}'))
+        except (ValueError, TypeError):
+            if intent:
+                return Proposal({'reply': intent.ask, 'tasks': []}, state)
+            raise
+        if intent:
+            # 工具旁可能附有口头承诺。疑问、否定和撤回不提交，其余附言不播报，必须单独确认。
+            extra = message.get('content', '')
+            if (not isinstance(args, dict) or not isinstance(extra, str)
+                    or re.search(r'[?？不没]|禁止|别|取消|撤回|哪|无法|确认|\b(?:not|never|cancel)\b', extra, re.I)):
+                return Proposal({'reply': intent.ask, 'tasks': []}, state)
         if direct and name == 'voice_control':
             if not isinstance(args, dict) or set(args) != {'words'} or args['words'] not in voice_commands:
                 raise ValueError('无效的语音会话控制指令。')
             return Proposal({'reply': '', 'tasks': []}, state, control=args['words'])
         if checking:
             raise ValueError('确认阶段不允许调用技能。')
-        state.messages.append({'role': 'assistant', 'content': message.get('content') or '', 'tool_calls': calls})
+        state.messages.append({'role': 'assistant', 'content': '' if intent else message.get('content') or '',
+                               'tool_calls': calls})
+        if intent:
+            document = registry.read_file(intent.skill, 'SKILL.md')
+            _voice_skill(state, registry, intent.skill, document)
+            state.loaded.add(intent.skill)
+            args = {'tasks': [dict(id='1', skill=intent.skill, action=intent.action, args=args, after=[])]}
+            name = 'execute_tasks'
         if name == 'execute_tasks':
             if not isinstance(args, dict) or set(args) != {'tasks'} or not isinstance(args['tasks'], list) or not args['tasks']:
                 raise ValueError('execute_tasks 须提供非空 tasks')
@@ -188,14 +215,37 @@ def advance(state, registry, voice_commands=()):
             if any(not isinstance(task, dict) or not isinstance(task.get('skill'), str)
                    or task['skill'] not in state.loaded for task in args['tasks']):
                 raise ValueError('执行前须读取技能 SKILL.md。')
-            proposal = validate_plan({'reply': '', 'tasks': args['tasks']}, registry)
+            intents = [state.intents.get(f"intent__{t['skill']}__{t.get('action')}") for t in args['tasks']]
+            for task, spec in zip(args['tasks'], intents):
+                if spec and (not isinstance(task.get('args'), dict)
+                             or set(spec.tool['function']['parameters']['required']) - task['args'].keys()):
+                    return Proposal({'reply': spec.ask, 'tasks': []}, state)
+            try:
+                proposal = validate_plan({'reply': '', 'tasks': args['tasks']}, registry)
+            except ValueError:
+                if len(intents) == 1 and intents[0]:
+                    return Proposal({'reply': intents[0].ask, 'tasks': []}, state)
+                raise
+            confirmations = {}
+            for task, spec in zip(proposal['tasks'], intents):
+                if spec:
+                    ask, confirm = spec.check(task['args'], state.snapshots.get(spec.skill))
+                    if ask:
+                        return Proposal({'reply': ask, 'tasks': []}, state)
+                    if confirm:
+                        confirmations[task['id']] = confirm
             fingerprints = [json.dumps([task['skill'], task['action'], task['args']], sort_keys=True, ensure_ascii=False)
                             for task in proposal['tasks']]
             if state.tasks + len(fingerprints) > 8 or state.attempted.intersection(fingerprints) or len(set(fingerprints)) != len(fingerprints):
                 raise ValueError('任务重复或本轮超过八个任务；不自动重试写入。')
             state.tasks += len(fingerprints)
             state.attempted.update(fingerprints)
-            return Proposal(proposal, state, call_id)
+            result = Proposal(proposal, state, call_id)
+            result.single_intent = intent is not None
+            result.slot_confirmations = confirmations
+            result.require_confirmation = bool((intent and message.get('content')) or
+                                               (state.followup and any(intents)))
+            return result
         if name not in ('read_skill_file', 'get_skill_context') or not isinstance(args, dict):
             raise ValueError('未知平台工具')
         expected = {'skill', 'path'} if name == 'read_skill_file' else {'skill'}
@@ -266,12 +316,33 @@ execute_tasks 的 args 只能填所选动作 parameters 中的字段。required 
 
 
 def _plan(prompt, user, registry, config, history, skill_context, context, voice_commands=()):
+    intents = voice_intents(registry) if voice_commands and config.get('language') == 'zh' else {}
+    followup = bool(intents and history and history[-1].get('role') == 'assistant'
+                    and str(history[-1].get('content', '')).rstrip().endswith(('？', '?')))
+    if intents:
+        prompt += """
+普通话首轮按以下顺序选择一种响应。调用工具时只发出一次工具调用，content 必须留空，
+不要同时生成解释、承诺、确认问题或其他文字。听完句子再决定，改口以最后明确要求为准。
+1. 否定、撤回、转述、聊天或询问能力只口头回应。缺少目标或动作就追问，不得猜测。
+2. 明确的单个操作匹配 intent__ 工具时必须直接调用它。用户指定了具体名称，即使没有指定房间，
+也先交给宿主检查名称是否唯一，不编造设备或假称已查过清单。工具名即意图，参数为 JSON 槽位，
+每个必填字段都要给出，未提及的可空字符串填 ""。这是单个任务的提交入口，宿主自动完成
+read_skill_file、真实清单核对、确认和执行。本轮无需再读文件，不要代替宿主确认。
+3. 涉及多项任务、先后顺序、条件或其他技能时禁用 intent__。按通常流程逐个读取所需技能。
+所有相关技能读完并且资料齐全后，才可一次 execute_tasks 提交完整任务和依赖，不能只做第一步。"""
+        if followup:
+            prompt += """
+当前是追问后的回答。仅限紧邻的上一句助手明确询问某个操作缺少的目标，
+且用户本次只补充该目标时，合并成完整请求，直接调对应意图，不能重复询问已明确的动作。
+例如上一句问要关闭哪里，本句只回答地点，沿用关闭。若上句问打开还是关闭，不能猜测。
+取消、否定、无关话题或新请求不得继承旧操作。历史中的示例、建议和确认均不构成授权。"""
     messages = [{'role': 'system', 'content': prompt + '\n可发现技能：\n' + json.dumps(registry.catalog(), ensure_ascii=False)}]
     if history:
         messages.extend(history[-6:])
     messages.append(user)
     return advance(AgentState(messages, config, context or Context(),
-                              skill_context if skill_context is not None else {}), registry, voice_commands)
+                              skill_context if skill_context is not None else {},
+                              intents=intents, followup=followup), registry, voice_commands)
 
 
 def continue_plan(proposal, results, registry):
@@ -283,6 +354,7 @@ def continue_plan(proposal, results, registry):
     state.failed = state.failed or any(result.get('status') != 'success' for result in results.values())
     tool_result(state, proposal.call_id, results)
     proposal.call_id = None
-    if exclusive_interaction(proposal, registry):
+    # 单项意图已经由宿主播报真实结果，本轮没有后续动作，也不让模型重试失败任务。
+    if proposal.single_intent or exclusive_interaction(proposal, registry):
         return Proposal({'reply': '', 'tasks': []}, state)
     return advance(state, registry)

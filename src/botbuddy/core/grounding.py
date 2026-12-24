@@ -21,8 +21,8 @@ def confirmation_for(plan, registry, text, snapshot, *, dialect=None):
         question = guard(task['action'], task['args'], text, snapshot.get(task['skill'], {})) if guard else None
         if question is not None and not isinstance(question, str):
             raise ValueError('技能确认内容须为文本或空值。')
-        questions.append(question)
-    if not any(questions):
+        questions.append(question or getattr(plan, 'slot_confirmations', {}).get(task['id']))
+    if not any(questions) and not getattr(plan, 'require_confirmation', False):
         return None
     # 多技能整轮等待，不提前播放音乐或执行其他副作用。
     descriptions = []

@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 设计 | [架构设计](architecture.md) | 平台与技能分工、CLI 进程边界、选择这些设计的原因 |
 | 语音 | [原厂门控与 WAV 直传](voice-cutoff.md) | T1 / Q1 接口、百炼方言能力和真机验收 |
+| 语音 | [普通话意图和槽位 Beta](mandarin-slots.md) | 易来灯控、独立槽位声明、追问和普通话对照结果 |
 | 设计 | [音频流程](audio-flow.md) | 唤醒词、VAD、30 秒计时、独占技能交还和异常恢复 |
 | 代码 | [项目结构](project-structure.md) | 代码模块与仓库目录职责 |
 | 使用 | [安装部署](installation.md) | 环境、单板与双板、SSH、向导、启动退出 |
