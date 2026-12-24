@@ -21,6 +21,7 @@ from botbuddy.providers.qianwen import llm
 
 
 def measure(args, source, lang, case):
+    """核对运行版本，记录一条语音规划中的请求次数、连接和工具耗时。"""
     if not Path(llm.__file__).resolve().is_relative_to(source.resolve()):
         raise RuntimeError('实际加载的 BotBuddy 版本与指定路径不符')
     config, _ = voice_models(read_config(args.live)['qianwen'], lang)
@@ -30,6 +31,7 @@ def measure(args, source, lang, case):
     request = llm.request_message
 
     def timed_connect(connection):
+        """独立统计建立 HTTPS 连接所用的时间。"""
         start = perf_counter()
         try:
             return connect(connection)
@@ -37,6 +39,7 @@ def measure(args, source, lang, case):
             requests[-1]['connect_ms'] = round((perf_counter() - start) * 1000, 2)
 
     def timed_request(*a, **kw):
+        """记录每一次模型请求的耗时以及返回的工具类型。"""
         start = perf_counter()
         entry = {}
         requests.append(entry)
@@ -77,6 +80,7 @@ def measure(args, source, lang, case):
 
 
 def compare(args, sources):
+    """在两个源码版本上使用相同的语音样本并配对保存结果。"""
     original = {(r['lang'], r['case']): r['sha256'] for r in map(
         json.loads, Path(__file__).with_name('2026-12-23.jsonl').read_text().splitlines())}
     jobs = [(lang, case) for lang in VOICES for case, *_ in CASES]
@@ -88,6 +92,7 @@ def compare(args, sources):
     stop, lock = Event(), Lock()
 
     def pair(job):
+        """按安排的先后次序测量同一条音频，减少顺序带来的偏差。"""
         i, (lang, case) = job
         for version in (list(sources) if i % 2 == 0 else reversed(sources)):
             if stop.is_set():

@@ -7,6 +7,7 @@ MAX_BYTES = 8 * 1024 * 1024
 
 
 def vad_wav(pcm):
+    """给完整的 16 kHz 单声道 PCM16 加上 WAV 文件头，不重采样或落盘。"""
     if not pcm or len(pcm) % 2:
         raise ValueError('VAD 音频须为非空 PCM16。')
     output = io.BytesIO()
@@ -17,6 +18,7 @@ def vad_wav(pcm):
 
 
 def validate_wav(data):
+    """核对提示音的大小、格式、帧数和实际数据长度，返回可播放秒数。"""
     if not 44 <= len(data) <= MAX_BYTES:
         raise TtsError('TTS 音频大小异常。')
     try:

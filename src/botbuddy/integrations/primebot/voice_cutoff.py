@@ -13,6 +13,7 @@ VAD = '/aima/agent/vad_result'
 
 
 def cutoff_types():
+    """核对机载门控档位、分段常量和消息字段，类型不匹配时不写设备。"""
     try:
         from aimdk_msgs.msg import KwsResult, VadResult
         from aimdk_msgs.srv import SetVoiceCutoff
@@ -35,12 +36,15 @@ def cutoff_types():
 
 
 def stamp_ns(msg):
+    """把原厂事件时间戳换成纳秒，供收音窗口过滤延迟消息。"""
     stamp = msg.header.stamp
     return stamp.sec * 1_000_000_000 + stamp.nanosec
 
 
 class CutoffVoiceInput:
+    """管理唤醒、收音、暂停和独占交接，按会话编号隔离旧事件。"""
     def __init__(self, runtime, robot):
+        """先以静音状态创建有界事件队列，此时尚未接管原厂门控。"""
         self.runtime, self.robot = runtime, robot
         self.events = queue.Queue(maxsize=16)
         self.closed = threading.Event()
@@ -54,15 +58,18 @@ class CutoffVoiceInput:
         self.spoken_at = None
 
     def current(self, generation):
+        """判断事件或播放回调是否仍属于当前会话。"""
         return not self.closed.is_set() and generation == self.generation
 
     def emit(self, kind, value=None):
+        """把事件交给主线程，队列满时报告错误，避免阻塞 ROS 回调。"""
         try:
             self.events.put_nowait((self.generation, kind, value))
         except queue.Full:
             self.error = AudioError('原厂语音事件积压，停止本次会话。')
 
     def reset_interaction(self, generation):
+        """使旧事件失效，独占应用交还资源时强制重写唤醒档位。"""
         if not self.current(generation):
             return self.generation
         # 独占技能可能改变全局门控，交还时重新写入，不能沿用宿主缓存。
@@ -79,12 +86,14 @@ class CutoffVoiceInput:
         return self.generation
 
     def suspend_interaction(self, generation):
+        """移交独占交互前清空本轮残留，暂停宿主对语音事件的处理。"""
         if self.current(generation):
             self.reset_interaction(generation)
             self.phase = 'exclusive'
         return self.generation
 
     def start(self):
+        """检查遗留恢复记录和服务可用性，订阅唤醒与分段后进入等待状态。"""
         for name in ('agent_mode.json', 'agent_one_turn.json', 'agent_voice_probe.json',
                      'agent_sdk_dependency_probe.json'):
             if (self.runtime / name).exists():
@@ -106,6 +115,7 @@ class CutoffVoiceInput:
         self.wait_for_listening(self.generation)
 
     def set_mask(self, mask, *, force=False):
+        """用空规则写全局档位，区分明确拒绝与结果未知，保留退出时的恢复责任。"""
         if self.mask == mask and not force:
             return
         request = self.request()
@@ -125,6 +135,7 @@ class CutoffVoiceInput:
         logger.info('VOICE_CUTOFF mask=%d', mask)
 
     def wait_for_listening(self, generation):
+        """关闭分句，清除计时和半句音频，等待新的原厂唤醒事件。"""
         if self.current(generation) and self.phase not in ('waiting', 'exclusive'):
             self.phase = 'muted'
             self.wake = self.buffer = None
@@ -134,15 +145,18 @@ class CutoffVoiceInput:
             self.phase = 'waiting'
 
     def idle(self, generation):
+        """处理或播音前暂停 VAD，保留原会话的接话期限。"""
         if self.current(generation) and self.phase != 'exclusive':
             self.phase, self.buffer = 'muted', None
             self.set_mask(self.request.MASK_KWS)
 
     def window_expired(self):
+        """以最近一句的结束时间或本次唤醒时间判断是否仍可接话。"""
         deadline = self.spoken_at + 30 if self.spoken_at is not None else self.deadline
         return time.monotonic() >= deadline
 
     def listen(self, generation, *, reset_deadline=True):
+        """仅在有效窗口内开启分句，噪声不延长原期限。"""
         if self.error:
             raise self.error
         if not self.current(generation) or self.phase in ('waiting', 'exclusive'):
@@ -159,6 +173,7 @@ class CutoffVoiceInput:
         self.set_mask(self.request.MASK_VAD)
 
     def on_wake(self, msg):
+        """缓存等待期间收到的新唤醒事件，忽略重复和过期消息。"""
         if self.phase == 'waiting' and not self.closed.is_set() and self.wake is None:
             stamp = stamp_ns(msg)
             if (msg.keyword.strip() and msg.event_id and msg.event_id != self.last_wake
@@ -166,6 +181,7 @@ class CutoffVoiceInput:
                 self.wake = msg.event_id
 
     def on_audio(self, msg):
+        """按事件编号拼接首帧到尾帧的 PCM，丢弃断流、过长和过短的语句。"""
         if self.closed.is_set() or self.phase != 'listening':
             return
         now, stamp = time.monotonic(), stamp_ns(msg)
@@ -197,6 +213,7 @@ class CutoffVoiceInput:
                 self.emit('utterance', bytes(audio))
 
     def check_health(self):
+        """由主线程处理唤醒、断帧和静默超时，并定期确认原厂接口仍在线。"""
         if self.closed.is_set() or self.phase == 'exclusive':
             return
         if self.error:
@@ -222,6 +239,7 @@ class CutoffVoiceInput:
                 raise self.error
 
     def close(self):
+        """停止订阅，已接管或结果未知时请求恢复全开，最终销毁客户端。"""
         if self.closed.is_set():
             return
         try:

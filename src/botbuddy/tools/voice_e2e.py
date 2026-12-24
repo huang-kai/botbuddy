@@ -14,12 +14,15 @@ AUDIO = {'wake': '元仔元仔.m4a', 'command': '播放周杰伦的晴天.m4a',
 
 
 def require_clean_turn(lines):
+    """区分正常接话与异常恢复，避免把错误后的重开窗口误判为成功。"""
     if any(line.startswith(('TURN_ERROR', 'TURN_NETWORK_ERROR', 'AUDIO_ERROR', 'DIANGETAI_ERROR')) for line in lines):
         raise RuntimeError('接话轮次发生错误，不能把恢复后的监听窗口算作通过')
 
 
 class Session:
+    """监督一次显式启动的真机语音回归，记录电脑播放和机器人反馈的先后顺序。"""
     def __init__(self, args):
+        """复用指定的 SSH 会话启动远端进程，并新建本轮独立的事件日志。"""
         self.args = args
         self.ssh = ['ssh', '-S', args.ssh_socket, '-o', 'BatchMode=yes', args.host]
         self.remote = args.remote_dir
@@ -37,6 +40,7 @@ class Session:
         self.reader.start()
 
     def record(self, kind, **fields):
+        """按时间记录一条事件，通知等待反馈的测试步骤。"""
         event = dict(at=time.time(), kind=kind, **fields)
         with self.changed:
             self.events.append(event)
@@ -46,6 +50,7 @@ class Session:
         return len(self.events) - 1
 
     def read(self):
+        """读取远端标准输出，在进程退出时通知等待方。"""
         for line in self.process.stdout:
             line = line.rstrip()
             self.record('robot', line=line)
@@ -54,6 +59,7 @@ class Session:
         self.record('closed')
 
     def wait(self, predicate, since, seconds):
+        """从给定位置限时查找符合条件的反馈，排除上一轮日志。"""
         deadline = time.monotonic() + seconds
         with self.changed:
             cursor = since
@@ -71,12 +77,14 @@ class Session:
                 self.changed.wait(min(remaining, 1))
 
     def play(self, name):
+        """按本轮设置的音量播放选定的本地测试录音。"""
         self.record('computer_audio_start', audio=name, gain=self.args.gain)
         subprocess.run(['/usr/bin/afplay', '-v', str(self.args.gain), str(self.args.recordings / AUDIO[name])],
                        check=True, timeout=20)
         self.record('computer_audio_end', audio=name)
 
     def window_after_music(self, since, seconds):
+        """核对目标、执行结果及结束后的接话或等待唤醒状态。"""
         done = self.wait(lambda line: line == f'TTS 已播放 {seconds} 秒，歌曲已停止。'
                          or line.startswith(('DIANGETAI_ERROR', 'TURN_ERROR')),
                          since, seconds + 100)
@@ -93,6 +101,7 @@ class Session:
         return window
 
     def seed(self, seconds):
+        """先播放唤醒词，收到 VAD 开启反馈后再播放测试指令。"""
         begin = len(self.events)
         self.record('seed_begin')
         self.play('wake')
@@ -101,6 +110,7 @@ class Session:
         return self.window_after_music(begin, seconds)
 
     def stop(self):
+        """只中断本次启动的进程并检查是否收到恢复全开日志。"""
         code = ('import os,signal;from pathlib import Path;'
                 f'p=int(Path({self.remote + "/session.pid"!r}).read_text());'
                 'a=Path(f"/proc/{p}/cmdline").read_bytes().split(bytes([0]));'
@@ -120,6 +130,7 @@ class Session:
 
 
 def main():
+    """解析验收参数，组织真机回放步骤并在结束时关闭会话。"""
     parser = argparse.ArgumentParser()
     parser.add_argument('--seconds', type=int, choices=(10, 60), required=True)
     parser.add_argument('--ssh-socket', required=True, help='已登录 SoC 1 的 SSH ControlPath')

@@ -8,6 +8,7 @@ from evaluate import CASES, VOICES, score
 
 
 def summarize(path):
+    """核对样本全集，重新评分并分语言汇总准确率和耗时中位数。"""
     rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
     expected = {(lang, name): intent for lang in VOICES for name, intent, *_ in CASES}
     if len(rows) != len(expected) or {(r['lang'], r['case']) for r in rows} != set(expected):

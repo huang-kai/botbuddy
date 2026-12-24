@@ -1,4 +1,4 @@
-"""适配机器人短句音频的百炼调用协议。模型 ID 始终来自服务端。"""
+"""根据模型系列选择百炼语音协议，组装适用于提示音合成的请求。"""
 import re
 
 MODEL_ID = r'(?=.{1,200}\Z)[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)?'
@@ -33,6 +33,7 @@ def speech_protocol(role, model):
 
 
 def accepts_speech(role, model, capabilities):
+    """核对模型支持的语音能力是否匹配本地已实现的协议。"""
     protocol = speech_protocol(role, model)
     if not protocol:
         return False
@@ -47,6 +48,7 @@ def accepts_speech(role, model, capabilities):
 
 
 def tts_request(model, voice, text, language_hint='zh'):
+    """根据合成协议生成请求体，仅在指定时添加语言提示。"""
     if speech_protocol('tts', model) == 'multimodal':
         return MULTIMODAL, {'model': model, 'input': {'text': text, 'voice': voice,
                                                      'language_type': 'Chinese'}}

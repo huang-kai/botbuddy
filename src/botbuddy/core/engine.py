@@ -1,4 +1,4 @@
-"""有限任务 DAG：独立任务并行，依赖成功完成才启动后续任务。"""
+"""按依赖调度任务，独立任务可以并行，后续任务等待前置任务成功。"""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 import threading
@@ -18,6 +18,7 @@ class CleanupUnconfirmed(RuntimeError):
 
 @dataclass
 class Context:
+    """保存本轮运行目录、配置和共享取消信号，派发时为每个任务分配独立身份。"""
     runtime: object = None
     skill_configs: dict = field(default_factory=dict)
     simulate: bool = True
@@ -26,19 +27,23 @@ class Context:
     task_id: str = ''
 
     def config_for(self, name):
+        """取出指定技能的配置，未配置的技能使用空字典。"""
         return self.skill_configs.get(name, {})
 
     def checkpoint(self):
+        """任务已取消时中断后续工作，由外层等待资源清理。"""
         if self.cancelled.is_set():
             raise RuntimeError('任务已取消')
 
 
 def exclusive_interaction(plan, registry):
+    """找出需要独占整轮交互的任务，普通批次返回空值。"""
     return next((task for task in plan['tasks']
                  if registry.skills[task['skill']]['actions'][task['action']].get('interaction') == 'exclusive'), None)
 
 
 def validate_plan(plan, registry):
+    """检查任务字段、参数、依赖关系和资源冲突，拒绝无法安全调度的整批任务。"""
     if not isinstance(plan, dict) or set(plan) != {'reply', 'tasks'}:
         raise ValueError('计划必须包含 reply 和 tasks')
     if not isinstance(plan['reply'], str) or len(plan['reply']) > 200:
@@ -66,6 +71,7 @@ def validate_plan(plan, registry):
     ancestors = {}
 
     def visit(name, visiting):
+        """递归收集任务的全部前置节点，检查依赖缺失和环路。"""
         if name not in nodes or name in visiting:
             raise ValueError('任务依赖不存在或成环')
         if name not in ancestors:
@@ -93,6 +99,7 @@ def validate_plan(plan, registry):
 
 def execute(plan, registry, context, announce=print, emit=lambda event: None, checkpoint=lambda: None,
             cleanup_checkpoint=lambda: None):
+    """整批预检后按依赖调度任务，收集反馈并在返回前等待清理。"""
     validate_plan(plan, registry)
     tasks = plan['tasks']
     if not tasks:
@@ -113,15 +120,18 @@ def execute(plan, registry, context, announce=print, emit=lambda event: None, ch
     failure = None
 
     def check():
+        """同时处理宿主事件和本轮的取消信号。"""
         checkpoint()
         context.checkpoint()
 
     def speaker_busy():
+        """检查运行中的任务是否占用扬声器或它的子资源。"""
         return any(any(resource == 'speaker' or resource.startswith('speaker.')
                        for resource in registry.skills[task['skill']]['actions'][task['action']]['resources'])
                    for task in running.values())
 
     def run(task):
+        """在任务自己的上下文中调用技能，并核验返回的状态和消息。"""
         child_context = contexts[task['id']]
         child_context.checkpoint()
         emit({'id': task['id'], 'state': 'running'})

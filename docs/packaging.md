@@ -18,13 +18,15 @@ python3 src/botbuddy/tools/build_release.py --framework
 python3 src/botbuddy/tools/build_release.py --skill ../BotSkills/diangetai
 ```
 
-将技能一起放进框架包，每个技能单独写一个 `--skill`：
+普通话 Beta 测试包只带易来。以下命令假设配套分支的技能工作区在相邻的 `BotSkills-voice-cutoff-omni` 目录，使用其他目录时替换路径即可。
 
 ```bash
-python3 src/botbuddy/tools/build_release.py --framework --skill ../BotSkills/diangetai --skill ../BotSkills/chengyu-chain
+python3 src/botbuddy/tools/build_release.py --framework --skill ../BotSkills-voice-cutoff-omni/yeelight
 ```
 
-只有显式指定的技能才会进入框架包。组合打包时，也会输出每个技能的独立 RPK。`--skill` 接受源码目录，已有 RPK 直接安装或发布即可。
+开发包每指定一次 `--skill` 就附带一个技能。包内 `release.json` 的 `bundled_skills` 只列这次实际附带的官方技能，兼容范围仍以仓库的发行清单为准。`--release` 继续使用正式发行的版本和组合要求。测试包沿用源码版本号，不能据此判断是否包含 Beta。解压后请核对 `resource/bundled/` 下的易来 RPK 是否包含 `cfg/slots.yaml`。
+
+组合打包时，也会输出每个技能的独立 RPK。`--skill` 接受源码目录，已有 RPK 直接安装或发布即可。
 
 包默认输出到框架 `dist/`，名称为 `<项目名>-<版本>.rpk`。内容是 ZIP，打包工具会生成 ZIP 后改为 RPK 后缀，可用于分发或准备启元 SkillHub 发布包。文档中的占位符需替换为实际项目名和版本号。
 

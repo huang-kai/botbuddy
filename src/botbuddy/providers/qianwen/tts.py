@@ -19,11 +19,14 @@ from botbuddy.voice.audio_format import MAX_BYTES, validate_wav
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """限制合成结果的下载地址。"""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """拒绝重定向，避免绕过结果域名检查。"""
         raise TtsError('TTS 请求发生重定向，未继续访问。')
 
 
 def audio_url(url):
+    """核对北京地域结果地址，并强制经 HTTPS 下载。"""
     if not isinstance(url, str):
         raise TtsError('TTS 未返回音频地址。')
     parts = urllib.parse.urlsplit(url)
@@ -36,6 +39,7 @@ def audio_url(url):
 
 def normalize_wav(data):
     # 只修复已观测到的流式 WAV 长度占位头；普通截断文件仍必须校验失败。
+    """仅修复已知流式占位长度，再校验实际音频格式。"""
     if (len(data) >= 44 and data[:4] == b'RIFF' and data[8:16] == b'WAVEfmt '
             and data[36:40] == b'data'
             and struct.unpack_from('<I', data, 4)[0] == 0x7fffffbf
@@ -55,6 +59,7 @@ def normalize_wav(data):
 
 
 def synthesize_wav(text, config=None):
+    """根据模型协议请求合成，取得并校验可供播放器使用的 WAV。"""
     if not isinstance(text, str) or not text.strip() or len(text) > 100:
         raise TtsError('首版提示语须为 1 至 100 字。')
     if config is None:
@@ -103,6 +108,7 @@ def synthesize_wav(text, config=None):
 
 
 def main():
+    """运行独立合成命令，把结果保存到指定文件。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--text', default='点歌台启动，你想听什么歌？')
     parser.add_argument('--output', type=Path, required=True, help='只保存提示语，不播放或启停 Agent')

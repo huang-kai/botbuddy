@@ -13,18 +13,15 @@ from botbuddy.integrations.primebot.robot_audio import RobotAudio
 
 
 class DeviceTests(unittest.TestCase):
-    def test_identity_selects_t1_q1_on_either_controller(self):
+    def test_recognizes_t1_q1_on_either_controller(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for series, kind in [('T1', device.T1Voice), ('Q1', device.Q1Voice)]:
+            for series in ('T1', 'Q1'):
                 for soc in ('0', '1'):
                     for name, value in dict(series=series, sku=series + '-test', soc_index=soc).items():
                         (root / name).write_text(value)
                     identity = device.detect_device(root)
-                    with patch.object(device, 'detect_device', return_value=identity):
-                        facade = device.create_voice()
-                    self.assertIsInstance(facade, kind)
-                    self.assertEqual(facade.sample_rate, 16000)
+                    self.assertEqual(identity, device.Device(series, series + '-test', soc))
 
     def test_missing_or_unknown_identity_never_defaults_to_t1(self):
         with tempfile.TemporaryDirectory() as directory:

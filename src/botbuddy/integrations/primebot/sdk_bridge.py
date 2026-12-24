@@ -1,7 +1,6 @@
-"""SDK 语音兼容入口；复用音频节点，回调只接单，主线程负责播音。"""
+"""为 SDK 客户端提供 PlayTts 服务，回调只接收请求，由主线程在收音暂停时播报。"""
 import logging
 import time
-import uuid
 
 from botbuddy.config.storage import SetupError
 from botbuddy.providers.errors import ProviderNetworkError
@@ -10,25 +9,18 @@ logger = logging.getLogger(__name__)
 
 ENDPOINTS = {
     # 保留旧选项的通信协议，避免已有 ROS 客户端失联。
-    'namespaced': ('/primebuddy/asr_result', '/primebuddy/PlayTts'),
-    'botbuddy': ('/botbuddy/asr_result', '/botbuddy/PlayTts'),
-    'native': ('/aima/agent/asr_result', '/aimdk_5Fmsgs/srv/PlayTts'),
+    'namespaced': '/primebuddy/PlayTts',
+    'botbuddy': '/botbuddy/PlayTts',
+    'native': '/aimdk_5Fmsgs/srv/PlayTts',
 }
 
 
-def sdk_types(*, tts_only=False):
+def sdk_types():
+    """核对机载 PlayTts 和 CommonState 的必需字段，不依赖转写消息类型。"""
     try:
         from aimdk_msgs.msg import CommonState
         from aimdk_msgs.srv import PlayTts
         # 检查实际安装的生成类型，不复制或覆盖机器人上的消息包。
-        AsrResult = None
-        if not tts_only:
-            from aimdk_msgs.msg import AsrResult
-            asr = AsrResult()
-            for name in ('stamp', 'frame_id', 'sequence', 'meas_stamp'):
-                getattr(asr.header, name)
-            for name in ('text', 'event_id', 'is_final', 'confidence', 'language'):
-                getattr(asr, name)
         request, response = PlayTts.Request(), PlayTts.Response()
         request.header.header.stamp
         for name in ('text', 'priority_weight', 'domain', 'trace_id'):
@@ -49,32 +41,31 @@ def sdk_types(*, tts_only=False):
         CommonState.REASON_NOT_SUPPORTED, CommonState.REASON_TASK_RUNNING, CommonState.REASON_ENGINE_NOT_READY
     except (ImportError, AttributeError):
         raise SetupError('SDK 语音类型不可用或字段不匹配。请使用系统 Python，加载目标 T1/Q1 已安装的 ROS/aimdk_msgs setup.bash；不要覆盖原厂消息包。') from None
-    return AsrResult, PlayTts, CommonState
+    return PlayTts, CommonState
 
 
 class SdkBridge:
-    def __init__(self, node, mode, available=lambda: True, *, tts_only=False):
+    """管理一个 TTS 服务入口和一个待播请求，与宿主共享播放时段。"""
+    def __init__(self, node, mode, available=lambda: True):
+        """选择服务地址并保持忙碌状态，直到语音主循环开始接单。"""
         self.node, self.available = node, available
-        self.topic, self.service_name = ENDPOINTS[mode]
-        self.asr_type, self.tts_type, self.state = sdk_types(tts_only=tts_only)
-        if tts_only:
-            self.topic = None
-        self.publisher = self.service = None
+        self.service_name = ENDPOINTS[mode]
+        self.tts_type, self.state = sdk_types()
+        self.service = None
         self.pending = None
         self.busy = True
-        self.sequence = 0
         self.error = None
         self.checked_at = 0
 
     def check(self, force=False):
+        """检查其他 ROS 节点是否已提供同名服务，冲突时停止接单。"""
         if self.error:
             raise self.error
         if not force and time.monotonic() - self.checked_at < 1:
             return
         own = (self.node.get_name(), self.node.get_namespace())
         try:
-            occupied = self.topic is not None and any((info.node_name, info.node_namespace) != own
-                                                       for info in self.node.get_publishers_info_by_topic(self.topic))
+            occupied = False
             for name, namespace in self.node.get_node_names_and_namespaces():
                 if (name, namespace) != own:
                     services = self.node.get_service_names_and_types_by_node(name, namespace)
@@ -87,31 +78,12 @@ class SdkBridge:
         self.checked_at = time.monotonic()
 
     def start(self):
-        from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+        """确认入口空闲后注册当前命名空间的 PlayTts 服务。"""
         self.check(force=True)
-        if self.topic is not None:
-            # RELIABLE 发布者兼容 SDK 的 sensor_data 订阅和默认可靠订阅；不重放旧指令。
-            qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
-                             durability=DurabilityPolicy.VOLATILE)
-            self.publisher = self.node.create_publisher(self.asr_type, self.topic, qos)
         self.service = self.node.create_service(self.tts_type, self.service_name, self.on_tts)
 
-    def publish_asr(self, text):
-        if self.topic is None or not text.strip():
-            return
-        self.check(force=True)
-        message = self.asr_type()
-        message.header.stamp = self.node.get_clock().now().to_msg()
-        # ASR 没有给出采集时间/置信度/语言检测，保留未知值，不伪造测量结果。
-        message.header.sequence = self.sequence
-        self.sequence = (self.sequence + 1) % (2 ** 32)
-        message.text, message.event_id = text, uuid.uuid4().hex
-        message.is_final = True
-        message.confidence = 0.0
-        message.language = ''
-        self.publisher.publish(message)
-
     def on_tts(self, request, response):
+        """校验文本、优先级和忙闲状态，只返回本次请求是否已接受。"""
         item, result = request.tts_req, response.tts_resp
         for name in ('text', 'priority_weight', 'domain', 'trace_id'):
             setattr(result, name, getattr(item, name))
@@ -142,6 +114,7 @@ class SdkBridge:
         return response
 
     def drain(self, speak, microphone):
+        """在主线程消耗待播请求，按播放结果和原收音状态决定能否继续接话。"""
         if self.pending is None:
             return
         self.check(force=True)
@@ -150,7 +123,7 @@ class SdkBridge:
         microphone.idle(generation)
         completed = False
         try:
-            # 仅主循环调用，沿用已有音频锁及完成回调，避免把自己的声音送入 ASR。
+            # 仅主循环调用，沿用已有音频锁及完成回调，避免把自己的声音当成新指令。
             finished = (lambda: microphone.listen(generation)) if phase == 'listening' else None
             speak(self.pending, on_finished=finished)
             completed = True
@@ -166,11 +139,9 @@ class SdkBridge:
                 microphone.wait_for_listening(generation)
 
     def close(self):
+        """停止接单，丢弃未播请求并销毁本实例创建的服务。"""
         self.busy = True
         self.pending = None
         if self.service is not None:
             self.node.destroy_service(self.service)
             self.service = None
-        if self.publisher is not None:
-            self.node.destroy_publisher(self.publisher)
-            self.publisher = None

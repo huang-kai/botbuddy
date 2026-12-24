@@ -6,9 +6,9 @@
 
 | 分类 | 文档 | 内容 |
 | --- | --- | --- |
-| 设计 | [架构设计](architecture.md) | 平台与技能分工、CLI 进程边界、选择这些设计的原因 |
+| 设计 | [架构设计](architecture.md) | 从唤醒到执行的流程图、平台和技能分工、代码排查入口 |
 | 语音 | [原厂门控与 WAV 直传](voice-cutoff.md) | T1 / Q1 接口、百炼方言能力和真机验收 |
-| 语音 | [普通话意图和槽位 Beta](mandarin-slots.md) | 易来灯控、独立槽位声明、追问和普通话对照结果 |
+| 语音 | [普通话意图和槽位 Beta](mandarin-slots.md) | 从关客厅灯到执行的时序图、接入步骤、追问和实测 |
 | 设计 | [音频流程](audio-flow.md) | 唤醒词、VAD、30 秒计时、独占技能交还和异常恢复 |
 | 代码 | [项目结构](project-structure.md) | 代码模块与仓库目录职责 |
 | 使用 | [安装部署](installation.md) | 环境、单板与双板、SSH、向导、启动退出 |
@@ -16,7 +16,7 @@
 | 使用 | [配置说明](configuration.md) | 模型、环境变量、配置与日志路径 |
 | 使用 | [技能管理](skill-management.md) | 安装、替换、配置、启用、禁用、删除 |
 | 开发 | [技能运行协议](skill-protocol.md) | SKILL.md、CLI、task/exclusive、进程生命周期和资源 |
-| 开发 | [botboddy 多语言支持](multilingual-voice.md) | 粤语、外语、混合输入与固定输出 |
+| 开发 | [BotBuddy 多语言支持](multilingual-voice.md) | 粤语、外语、混合输入与固定输出 |
 | 验证 | [三种语言的语音实测](voice-eval.md) | 合成语音直传百炼，分别检查意图、Skill、参数和控制短句 |
 | 验证 | [语音规划优化对照](voice-planning.md) | 同批 39 条 WAV 的规划耗时、连接次数、参数和误触发检查 |
 | 开发 | [安装向导协议](installation-protocol.md) | botbuddy.version、configure、路径和退出码 |

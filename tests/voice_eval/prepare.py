@@ -11,6 +11,7 @@ CASES = json.loads(Path(__file__).with_name('cases.json').read_text(encoding='ut
 
 
 def read_pcm(path):
+    """核对采样格式和时长，拒绝空白或不符合门控输入的样本。"""
     with wave.open(str(path)) as audio:
         if audio.getparams()[:3] != (1, 2, 16000):
             raise ValueError(f'音频格式不符 {path}')
@@ -21,6 +22,7 @@ def read_pcm(path):
 
 
 def prepare(directory):
+    """按固定语料生成各语言的合成样本，转换成与原厂 VAD 一致的采样格式。"""
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         raw = str(Path(tmp) / 'sample.aiff')

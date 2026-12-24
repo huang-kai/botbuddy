@@ -9,13 +9,27 @@ from botbuddy.skills.metadata import MAX_DOCUMENT, resolve_skill_file
 logger = logging.getLogger(__name__)
 
 
+def intent_name(skill, action):
+    """首轮工具和普通任务共用同一标识，确保两种提交都能找到原动作的约束。"""
+    return f'intent__{skill}__{action}'
+
+
 @dataclass
 class Intent:
+    """把技能已有动作适配为模型工具，校验通过后仍交给宿主调度。"""
     skill: str
     action: str
     tool: dict
     ask: str
     constraints: list
+
+    def missing(self, args):
+        """识别缺少的必填参数，保留 false 和有默认值的可选字段。"""
+        return not isinstance(args, dict) or any(k not in args for k in self.tool['function']['parameters']['required'])
+
+    def task(self, args):
+        """将一次意图调用还原为只有一个节点、没有依赖的普通任务。"""
+        return dict(id='1', skill=self.skill, action=self.action, args=args, after=[])
 
     def check(self, args, snapshot):
         """返回追问和额外的确认描述。没有唯一适用规则时不放行。"""
@@ -48,10 +62,12 @@ class Intent:
 
 
 def _text(value):
+    """限制发送给模型的槽位说明和本地提示语长度，拒绝纯空白。"""
     return isinstance(value, str) and 0 < len(value.strip()) <= 200
 
 
 def _validate_rule(rule, fields):
+    """按已注册的参数和类型核对条件、目标字段和追问模板。"""
     if (not isinstance(rule, dict) or set(rule) - {'when', 'require_nonempty', 'require_empty',
                                                   'unique', 'ask', 'confirm'}
             or any(not _text(rule[k]) for k in ('ask', 'confirm') if k in rule)):
@@ -72,9 +88,10 @@ def _validate_rule(rule, fields):
 
 
 def _intent(name, skill, action, spec):
+    """只从已注册的普通动作复制参数契约，槽位文件仅补充语义和约束。"""
     definition = skill['actions'][action]
     fields = definition['parameters']
-    label = 'intent__' + name + '__' + action
+    label = intent_name(name, action)
     if (not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', label) or action == 'script'
             or definition.get('interaction') == 'exclusive' or set(spec['slots']) != set(fields)):
         raise ValueError()
@@ -97,6 +114,7 @@ def _intent(name, skill, action, spec):
 
 
 def voice_intents(registry):
+    """逐个读取启用技能的独立声明，配置无效只让对应技能退回普通规划。"""
     result = {}
     for name, skill in registry.skills.items():
         root = skill.get('root')
@@ -114,7 +132,7 @@ def voice_intents(registry):
                     or config.get('enabled', True) is not True):
                 raise ValueError()
             intents = [_intent(name, skill, k, v) for k, v in config['intents'].items()]
-            result.update({i.tool['function']['name']: i for i in intents})
+            result.update({intent_name(i.skill, i.action): i for i in intents})
         except (KeyError, TypeError, ValueError, AttributeError, OSError, RecursionError):
             logger.warning('技能 %s 的 cfg/slots.yaml 无效，本轮使用普通 Agent。', name)
     return result

@@ -7,12 +7,13 @@ import copy
 from pathlib import Path
 from botbuddy.core.engine import Context, execute, CleanupUnconfirmed
 from botbuddy.skills.registry import Registry
-from botbuddy.integrations.primebot.robot_audio import RobotAudio, AudioError
+from botbuddy.integrations.primebot.robot_audio import AudioError
+from botbuddy.integrations.primebot.native_media import NativeMedia
 import json
 from unittest.mock import Mock, patch
 import urllib.error
 from botbuddy.providers.qianwen.asr import request_payload, recognize, MODEL, NEW_MODEL, AsrError
-from botbuddy.core.grounding import confirmation_for, confirmation_answer, vocabulary
+from botbuddy.core.grounding import confirmation_for
 from botbuddy.providers.errors import ProviderNetworkError, TtsNetworkError
 from botbuddy.voice.speech_cache import NETWORK_ERROR_PROMPT
 
@@ -60,13 +61,20 @@ class DialogueTests(unittest.TestCase):
         self.assertIn('正在打开餐桌灯', events[0])
         self.assertEqual(events[1:], ['write-and-verify', '餐桌灯已打开。'])
 
+    def prompt_player(self):
+        """使用实际提示音播放器，在送到设备前替换媒体服务。"""
+        player = NativeMedia.__new__(NativeMedia)
+        player.robot = Mock()
+        player.start, player.poll, player.stop = Mock(), Mock(return_value=True), Mock()
+        return player
+
     def test_immediate_answer_during_audio_cleanup_needs_no_wake(self):
         node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1)))
         mic = CutoffVoiceInput(None, SimpleNamespace(node=node))
         mic.request = SimpleNamespace(MASK_VAD=7)
         mic.set_mask = Mock()
         mic.deadline = float('inf')
-        robot = object.__new__(RobotAudio)
+        player = self.prompt_player()
         @contextlib.contextmanager
         def prepared(_):
             yield 'remote.wav'
@@ -75,18 +83,21 @@ class DialogueTests(unittest.TestCase):
                 mic.on_audio(SimpleNamespace(event_id='turn', vad_state=state,
                     header=SimpleNamespace(stamp=SimpleNamespace(sec=0, nanosec=2)),
                     pcm=b'\0' * 6400))
-        with patch.object(robot, 'prepared_audio', prepared), patch.object(robot, 'play_file', return_value={}):
-            robot.play('question.wav', on_finished=lambda: mic.listen(0))
+        player.robot.prepared_audio = prepared
+        path = Path(__file__).resolve().parents[1] / 'resource/voice/network-error.wav'
+        player.play(path, on_finished=lambda: mic.listen(0))
         self.assertEqual(mic.events.get_nowait()[1], 'utterance')
         self.assertIsNone(mic.wake)
 
     def test_failed_playback_does_not_open_answer_window(self):
-        robot = object.__new__(RobotAudio)
+        player = self.prompt_player()
         opened = []
-        with patch.object(robot, 'prepared_audio', return_value=contextlib.nullcontext('remote.wav')),\
-                patch.object(robot, 'play_file', side_effect=AudioError('failed')):
-            with self.assertRaises(AudioError):
-                robot.play('question.wav', on_finished=lambda: opened.append(True))
+        player.robot.prepared_audio.return_value = contextlib.nullcontext('remote.wav')
+        player.poll.side_effect = AudioError('failed')
+        path = Path(__file__).resolve().parents[1] / 'resource/voice/network-error.wav'
+        with self.assertRaises(AudioError):
+            player.play(path, on_finished=lambda: opened.append(True))
+        player.stop.assert_called_once()
         self.assertEqual(opened, [])
 
     def dialogue(self, inputs, proposals, result=None, bridge=None, agent_messages=None, tool='yeelight',
@@ -119,7 +130,6 @@ class DialogueTests(unittest.TestCase):
                 on_play(text)
             if on_finished:
                 on_finished()
-        robot.play = play
         def audio_output(runtime, checkpoint):
             def checked_play(text, **kwargs):
                 checkpoint()
@@ -303,7 +313,7 @@ class DialogueTests(unittest.TestCase):
         registry = VoiceRegistry()
         registry.skills['diangetai']['actions']['play']['interaction'] = 'exclusive'
         bridge = Mock()
-        bridge.topic, bridge.service_name = '/botbuddy/asr_result', '/botbuddy/PlayTts'
+        bridge.service_name = '/botbuddy/PlayTts'
         proposal = {'reply': '', 'tasks': [{'id': 'game', 'skill': 'diangetai', 'action': 'play',
                     'args': {'artist': '', 'song': '交互应用测试'}, 'after': []}]}
         calls = []
@@ -422,7 +432,7 @@ class DialogueTests(unittest.TestCase):
 
     def test_noise_does_not_speak_publish_or_execute(self):
         bridge = Mock()
-        bridge.topic, bridge.service_name = '/botbuddy/asr_result', '/botbuddy/PlayTts'
+        bridge.service_name = '/botbuddy/PlayTts'
         trace, calls = self.dialogue(['', '  ', '你好', '退出语音助手'],
                                     [{'reply': '你好。', 'tasks': []}], bridge=bridge)
         self.assertEqual([event[1] for event in trace if event[0] == 'tts'],
@@ -516,7 +526,7 @@ class DialogueTests(unittest.TestCase):
 
     def test_sdk_tts_network_failure_uses_offline_notice_and_keeps_session(self):
         bridge = Mock()
-        bridge.topic, bridge.service_name = '/botbuddy/asr_result', '/botbuddy/PlayTts'
+        bridge.service_name = '/botbuddy/PlayTts'
         errors = [TtsNetworkError()]
         def drain(*_):
             if errors:
@@ -698,7 +708,7 @@ class DialogueTests(unittest.TestCase):
     def test_sdk_bridge_never_publishes_asr_and_closes_when_dialogue_exits(self):
         from unittest.mock import Mock
         bridge = Mock()
-        bridge.topic, bridge.service_name = '/botbuddy/asr_result', '/botbuddy/PlayTts'
+        bridge.service_name = '/botbuddy/PlayTts'
         self.dialogue(['你好', '退出语音助手'], [{'reply': '你好。', 'tasks': []}], bridge=bridge)
         bridge.publish_asr.assert_not_called()
         bridge.start.assert_called_once()
@@ -862,12 +872,3 @@ class GroundingTests(unittest.TestCase):
         description = self.registry.load('yeelight').describe = Mock()
         self.assertIsNone(confirmation_for(self.plan, self.registry, '关闭天际线灯', self.snapshot))
         description.assert_not_called()
-
-    def test_confirmation_accepts_only_explicit_answers(self):
-        self.assertIs(confirmation_answer('确认。'), True)
-        self.assertIs(confirmation_answer('不是'), False)
-        self.assertIsNone(confirmation_answer('是的，但是换成厨房灯'))
-
-    def test_hotwords_come_from_actual_inventory(self):
-        self.assertIn('天际线灯', vocabulary(self.snapshot))
-        self.assertNotIn('天气限灯', vocabulary(self.snapshot))

@@ -16,19 +16,20 @@ INTERACTION_RECOVERY_INTERVAL = 5.0
 
 
 def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
-    """由 start 进入自动识别的机器人语音会话；设备预检、互斥和门控恢复集中在此管理。"""
-    from botbuddy.integrations.primebot.device import create_voice
+    """从 start 进入语音会话，管理设备预检、收音、确认、任务交接和退出恢复。"""
+    from botbuddy.integrations.primebot.device import detect_device
+    from botbuddy.integrations.primebot.voice_cutoff import CutoffVoiceInput, cutoff_types
     from botbuddy.voice.audio import AudioOutput
     from botbuddy.config.models import load_voice_models
     from botbuddy.config.runtime import private_runtime
     from botbuddy.integrations.primebot.robot_audio import audio_session, connect_soc0, check_cancel, AudioError
     from botbuddy.integrations.primebot.sdk_bridge import SdkBridge
 
-    voice = create_voice()
-    logger.info('ROBOT_VOICE %s %s', voice.device.series, voice.device.sku)
+    device = detect_device()
+    logger.info('ROBOT_VOICE %s %s', device.series, device.sku)
     llm_config, tts_config = load_voice_models(dialect)
     prompts = prompts_for(dialect)
-    voice.preflight()
+    cutoff_types()
     context.runtime = private_runtime()
     context.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
     registry.prepare_voice(context)
@@ -48,6 +49,7 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
         last_network_notice = None
 
         def speak(text, on_finished=None):
+            """检查扬声器占用，分段合成并播放，只在最后一段结束后恢复接话。"""
             nonlocal last_network_notice
             # 下层 TTS 最长 100 字；按句拆分，所有播放均在主线程。
             if not text:
@@ -78,21 +80,24 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
             if network_notice:
                 last_network_notice = time.monotonic()
 
-        microphone = voice.microphone(context.runtime, robot)
+        microphone = CutoffVoiceInput(context.runtime, robot)
         bridge = None if sdk_bridge == 'off' else SdkBridge(
-            robot.node, sdk_bridge, tts_only=True,
+            robot.node, sdk_bridge,
             available=lambda: microphone.phase in ('listening', 'waiting')
             and microphone.buffer is None and microphone.events.empty())
         history = []
         pending_plan = None
 
         def ask(text, generation):
+            """播完本轮问题后，在原会话剩余时间内接收回答。"""
             speak(text, on_finished=lambda: microphone.listen(generation))
 
         def announce(text):
+            """把技能的真实反馈转为当前交互语言后播报。"""
             speak(localize(text, llm_config))
 
         def recover_prompt(text, generation):
+            """尝试播报错误提示，网络故障改用随包音频，无法播报时退回等待唤醒。"""
             try:
                 try:
                     ask(text, generation)
@@ -114,6 +119,7 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
                 logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING recovery')
 
         def checkpoint():
+            """处理机器人事件、退出信号和接口健康检查，独占阶段暂停宿主语音业务。"""
             check_cancel()
             robot.spin()
             if microphone.phase == 'exclusive':
@@ -126,6 +132,7 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
 
         def cleanup_checkpoint():
             # 清理期间继续处理原厂订阅；不清除取消状态、不开始新任务或播报。
+            """任务清理期间继续接收设备反馈，避免重复响应取消信号。"""
             robot.spin(cancellable=False)
             if microphone.phase == 'exclusive':
                 return
@@ -135,6 +142,7 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
 
         def release_interaction(task, generation, *, recover=False):
             # 子进程已由 execute 监督完成；独立查询设备状态后才能废弃游戏事件并交还监听。
+            """确认独占技能已释放进程和设备资源，再丢弃旧事件并交还语音。"""
             resources = registry.skills[task['skill']]['actions'][task['action']]['resources']
             while True:
                 check_cancel()
@@ -167,7 +175,7 @@ def serve(registry, context, sdk_bridge='namespaced', *, dialect='zh'):
             if bridge:
                 # 冲突在启动、每次请求和运行中检查，无需固定暂停发现。
                 bridge.start()
-                logger.info('SDK_BRIDGE %s %s', bridge.topic, bridge.service_name)
+                logger.info('SDK_BRIDGE %s', bridge.service_name)
             logger.info('VOICE_WAITING_FOR_NATIVE_LISTENING startup')
             while True:
                 if bridge:

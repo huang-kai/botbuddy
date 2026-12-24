@@ -19,6 +19,7 @@ from botbuddy.config.compatibility import load_release, release_url
 
 
 def add_tree(archive, source, prefix, exclude=()):
+    """以相对路径收集源码和资源，拒绝符号链接，跳过 Python 缓存。"""
     for path in sorted(source.rglob('*')):
         if path.relative_to(source).parts[0] in exclude:
             continue
@@ -29,6 +30,7 @@ def add_tree(archive, source, prefix, exclude=()):
 
 
 def skill_zip(source, output):
+    """将一个独立技能的入口、公开配置、业务代码和参考资料写入归档。"""
     data = load_skill_metadata(source)
     with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as archive:
         for name in ('main.py', 'README.md', 'CHANGELOG.md', 'SKILL.md', 'requirements.txt', 'LICENSE'):
@@ -41,6 +43,7 @@ def skill_zip(source, output):
 
 
 def framework_zip(output, bundles, manifest=None):
+    """生成框架包，只带公开的配置模板和本次传入的技能包。"""
     with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as archive:
         for name in ('main.py', 'README.md', 'requirements.txt'):
             archive.write(ROOT / name, name)
@@ -60,15 +63,18 @@ def framework_zip(output, bundles, manifest=None):
 
 
 def json_text(data):
+    """统一清单的缩进、编码和末尾换行。"""
     return json.dumps(data, ensure_ascii=False, indent=2) + '\n'
 
 
 def artifact(path, version):
+    """根据实际产物生成文件名、下载地址和 SHA-256 校验值。"""
     return {'filename': path.name, 'url': release_url(version, path.name),
             'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
 def release_notes(manifest):
+    """从当前版本的更新记录提取说明，并按发行清单生成兼容表。"""
     content = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
     heading = re.search(r'^##[ \t]+\[?' + re.escape(manifest['version']) + r'\]?(?=[ \t]|$)([^\n]*)\n', content, re.M)
     if heading is None:
@@ -90,6 +96,7 @@ def release_notes(manifest):
 
 
 def build_releases(output_dir, skills, framework=True, overwrite=False, release=False):
+    """检查版本和输出路径，在临时目录构建并校验全部产物后再移入目标目录。"""
     metadata = [load_skill_metadata(source) for source in skills]
     if len({data['name'] for data in metadata}) != len(metadata):
         raise ValueError('技能名称重复')
@@ -137,6 +144,9 @@ def build_releases(output_dir, skills, framework=True, overwrite=False, release=
         if framework:
             manifest.pop('framework', None)
             manifest.pop('framework_core', None)
+            if not release:
+                # 开发包只列本次实际附带的官方技能，不能沿用正式发行的默认组合。
+                manifest['bundled_skills'] = [data['name'] for data in metadata if data['name'] in manifest['skills']]
             path = stage / f'botbuddy-{__version__}.rpk'
             zipped = path.with_suffix('.zip')
             # 正式发行的兼容目录可包含另行下载的技能，不等于预装候选列表。
@@ -169,6 +179,7 @@ def build_releases(output_dir, skills, framework=True, overwrite=False, release=
 
 
 def main():
+    """解析独立技能、测试组合包或正式发行的打包参数。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path, default=ROOT / 'dist', help='输出目录，默认框架 dist；文件名自动生成')
     parser.add_argument('--framework', action='store_true', help='打包框架；只有指定 --skill 时才附带技能')

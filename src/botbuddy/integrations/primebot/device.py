@@ -9,12 +9,14 @@ from botbuddy.config.storage import SetupError
 
 @dataclass(frozen=True)
 class Device:
+    """记录机型、产品型号和当前板号，供启动检查和音频路由使用。"""
     series: str
     sku: str
     soc_index: str
 
 
 def detect_device(root=Path('/robot/data/info')):
+    """按机载身份文件识别 T1 或 Q1，缺失或不匹配时停止启动。"""
     try:
         values = {name: (root / name).read_text().strip() for name in ('series', 'sku', 'soc_index')}
     except OSError:
@@ -25,6 +27,7 @@ def detect_device(root=Path('/robot/data/info')):
 
 
 def audio_host():
+    """优先读取显式音频主机，否则按板号选择本机或运控板。"""
     value = os.environ.get('PRIMEBOT_AUDIO_HOST')
     if value is None:
         value = 'local' if detect_device().soc_index == '0' else 'run@10.1.1.100'
@@ -34,6 +37,7 @@ def audio_host():
 
 
 def host_command(runtime, command, *, ros=False):
+    """为本机或跨板音频任务生成命令参数，按需加载标准 SDK 环境。"""
     if ros:
         from .native_sdk import shell_environment
         command = shell_environment() + 'if [ "$?" -ne 0 ]; then exit 1; fi; ' + command
@@ -41,32 +45,3 @@ def host_command(runtime, command, *, ros=False):
         return ['bash', '-c', command]
     from .robot_audio import ssh_options
     return ['ssh', '-T', *ssh_options(runtime), audio_host(), command]
-
-
-class VoiceFacade:
-    """只装配框架自身的语音；不向 skill 注入设备能力。"""
-    sample_rate = 16000
-
-    def __init__(self, device):
-        self.device = device
-
-    def preflight(self):
-        from .voice_cutoff import cutoff_types
-        return cutoff_types()
-
-    def microphone(self, runtime, robot):
-        from .voice_cutoff import CutoffVoiceInput
-        return CutoffVoiceInput(runtime, robot)
-
-
-class T1Voice(VoiceFacade):
-    pass
-
-
-class Q1Voice(VoiceFacade):
-    pass
-
-
-def create_voice():
-    device = detect_device()
-    return {'T1': T1Voice, 'Q1': Q1Voice}[device.series](device)

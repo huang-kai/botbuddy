@@ -34,11 +34,14 @@ NETWORK_ERROR_PROMPT = '网络连接出现了问题，请重新连接网络。'
 
 
 def prompts_for(dialect):
+    """按语言代码选择常用会话短句，未单列的中文方言共用中文文案。"""
     return CANTONESE_PROMPTS if dialect == 'yue' else PROMPTS.get(dialect, COMMON_PROMPTS)
 
 
 class SpeechCache:
+    """按合成配置和文案区分本地提示音，避免语言或音色切换后串用缓存。"""
     def __init__(self, directory, synthesize=None, identity=None, limit=DEFAULTS['speech_cache_entries'], *, config=None):
+        """建立缓存目录，用模型、音色、语言提示和输出格式确定缓存身份。"""
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, mode=0o700, exist_ok=True)
         if synthesize is None:
@@ -53,6 +56,7 @@ class SpeechCache:
         self.synthesize, self.identity, self.limit = synthesize, identity or IDENTITY, limit
 
     def prepare(self, text):
+        """优先返回离线提示或已校验的缓存，缺失时合成并原子写入，淘汰最久未用的音频。"""
         if not isinstance(text, str) or not text.strip() or len(text) > 100:
             raise ValueError('提示语须为 1 至 100 字')
         if text == NETWORK_ERROR_PROMPT:
@@ -69,8 +73,6 @@ class SpeechCache:
                     if path.stat().st_size > MAX_BYTES:
                         raise ValueError('缓存文件过大')
                     validate_wav(path.read_bytes())
-                except (OSError, ValueError, RuntimeError):
-                    path.unlink(missing_ok=True)
                 except Exception:
                     # 无效音频只影响这一条缓存，不能播放损坏文件。
                     path.unlink(missing_ok=True)

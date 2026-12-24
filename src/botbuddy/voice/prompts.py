@@ -36,6 +36,7 @@ PROMPTS = {
 
 
 def localize(text, config):
+    """用目标语言表达技能反馈或确认问句，禁止翻译请求触发工具。"""
     if not text or config.get('language') not in PROMPTS:
         return text
     messages = [

@@ -1,4 +1,4 @@
-"""千问连接配置；候选模型从云端查询，协议实现留在各能力模块。"""
+"""组装百炼语音和文本模型配置，并将各类请求分派到对应协议实现。"""
 import re
 from functools import lru_cache
 from .protocols import MULTIMODAL, SYNTHESIZER, speech_protocol
@@ -37,11 +37,13 @@ def voice_models(settings, dialect):
 
 @lru_cache(maxsize=1)
 def _legacy_voice():
+    """为旧配置读取随包模板中的默认音色。"""
     from botbuddy.config.storage import application_directory, read_config
     return read_config(application_directory() / 'cfg/config.example.yaml', private=False)['tts']['tts_voice']
 
 
 def build_config(role, model, settings, options=None):
+    """核对北京地域域名、凭据和模型协议，生成单个角色的请求配置。"""
     host = settings.get('api_host', '')
     key = settings.get('api_key', '')
     if not isinstance(host, str):
@@ -72,6 +74,7 @@ def build_config(role, model, settings, options=None):
 
 
 def configure(ui, previous):
+    """在向导中收集百炼地址和密钥，允许复用已有连接。"""
     old_host = previous.get('api_host', 'dashscope.aliyuncs.com')
     host = ui.ask('千问北京地域 API Host', old_host).strip().lower().removeprefix('https://').rstrip('/')
     same_host = isinstance(old_host, str) and host == old_host.strip().lower().removeprefix('https://').rstrip('/')
@@ -80,31 +83,37 @@ def configure(ui, previous):
 
 
 def recognize(*args, **kwargs):
+    """将独立语音识别请求交给兼容的 ASR 实现。"""
     from .asr import recognize as call
     return call(*args, **kwargs)
 
 
 def transcribe_wav(*args, **kwargs):
+    """供独立转写工具处理 WAV，门控会话不经过此入口。"""
     from .asr import transcribe_wav as call
     return call(*args, **kwargs)
 
 
 def synthesize_wav(*args, **kwargs):
+    """将提示语交给合成模块，返回已校验的 WAV。"""
     from .tts import synthesize_wav as call
     return call(*args, **kwargs)
 
 
 def complete(*args, **kwargs):
+    """按 JSON 输出约定请求模型，供需要结构化结果的调用方使用。"""
     from .llm import complete as call
     return call(*args, **kwargs)
 
 
 def chat(*args, **kwargs):
+    """传递消息和本轮可用工具，返回模型答复或工具调用。"""
     from .llm import chat as call
     return call(*args, **kwargs)
 
 
 def check_connection(role, config):
+    """按指定角色发起一次真实请求，检查模型能否完成对应任务。"""
     if role == 'asr':
         from pathlib import Path
         sample = Path(__file__).resolve().parents[4] / 'resource/voice/connection-check.wav'
@@ -122,10 +131,12 @@ def check_connection(role, config):
 
 
 def list_models(settings):
+    """读取当前业务空间可供选择的模型目录。"""
     from .catalog import list_models as call
     return call(settings)
 
 
 def configure_voice(ui, model, current='', settings=None):
+    """为独立模型配置向导提供音色选择。"""
     from .voices import configure_voice as call
     return call(ui, model, current, settings)

@@ -134,7 +134,7 @@ ros2 topic info -v /aima/agent/kws_result
 ros2 topic info -v /aima/agent/vad_result
 ```
 
-确认服务类型为 `aimdk_msgs/srv/SetVoiceCutoff`，两个话题分别有 `KwsResult` 和 `VadResult` 发布端。还要确认机载标准消息包提供现有播放路径需要的 `PlayMediaFile`、`StopTtsTraceId`、`TtsStatus`、`PlayStateChange`、`PlayAudioFile` 和 `StopAudioPlay`。公开语音门控定义不能证明这些机载媒体接口都已部署。不要用下载的 SDK 覆盖机载包。
+确认服务类型为 `aimdk_msgs/srv/SetVoiceCutoff`，两个话题分别有 `KwsResult` 和 `VadResult` 发布端。还要确认机载标准消息包提供现有播放路径需要的 `PlayMediaFile`、`StopTtsTraceId` 和 `TtsStatus`。启用 SDK 播报入口时还需要 `PlayTts` 和 `CommonState`。公开语音门控定义不能证明这些机载媒体接口都已部署。不要用下载的 SDK 覆盖机载包。
 
 | 场景 | 应观察到的结果 |
 | --- | --- |

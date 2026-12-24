@@ -1,4 +1,4 @@
-"""跨板连接、互斥与空闲音频边界。"""
+"""跨板连接、文件安全和语音节点启动前检查。"""
 import contextlib
 import io
 from pathlib import Path
@@ -8,10 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from botbuddy.integrations.primebot.robot_audio import AudioError, connect_soc0
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import wave
-from botbuddy.integrations.primebot.robot_audio import AudioError, RobotAudio
 
 
 class ConnectionTests(unittest.TestCase):
@@ -20,7 +17,7 @@ class ConnectionTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.runtime = Path(self.temp.name)
         self.path = self.runtime / 'soc0.sock'
-        self.jetson = patch('botbuddy.integrations.primebot.robot_audio.require_robot')
+        self.jetson = patch('botbuddy.integrations.primebot.robot_audio.detect_device')
         host = patch('botbuddy.integrations.primebot.robot_audio.audio_host', return_value='run@10.1.1.100')
         host.start()
         self.addCleanup(host.stop)
@@ -110,50 +107,21 @@ class ConnectionTests(unittest.TestCase):
                 serve(registry, context)
             microphone.assert_not_called()
 
-
-class AudioIdleTests(unittest.TestCase):
-    def start(self, finish_at, cancel=False):
-        robot = object.__new__(RobotAudio)
-        robot.node = Mock()
-        robot.play_client = Mock()
-        robot.call = Mock()
-        robot.playback_events = []
-        now = [0.0]
-
-        def spin():
-            now[0] += .25
-            state = 2 if finish_at is not None and now[0] >= finish_at else 1
-            robot.playback_events.append((now[0], 'vendor', state))
-
-        def checkpoint():
-            if cancel and now[0] >= 2:
-                raise InterruptedError('cancelled')
-
-        robot.spin = spin
-        self.robot, self.now = robot, now
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / 'test.wav'
-            with wave.open(str(path), 'wb') as wav:
-                wav.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
-                wav.writeframes(b'\0' * 48000)
-            with patch.dict('sys.modules', {'aimdk_msgs.srv': SimpleNamespace(
-                    PlayAudioFile=SimpleNamespace(Request=Mock))}),\
-                    patch('botbuddy.integrations.primebot.robot_audio.time.monotonic', side_effect=lambda: now[0]):
-                robot.start_file(path, Path('/tmp/test.wav'), checkpoint)
-
-    def test_waits_for_vendor_sound_to_finish_before_submitting(self):
-        self.start(finish_at=3)
-        self.assertGreaterEqual(self.now[0], 3)
-        self.robot.call.assert_called_once()
-
-    def test_busy_timeout_never_submits_or_stops_other_audio(self):
-        with self.assertRaisesRegex(AudioError, '其他音频正在播放'):
-            self.start(finish_at=None)
-        self.assertGreaterEqual(self.now[0], 8)
-        self.assertLess(self.now[0], 9)
-        self.robot.call.assert_not_called()
-
-    def test_wait_can_be_cancelled_without_submitting(self):
-        with self.assertRaises(InterruptedError):
-            self.start(finish_at=None, cancel=True)
-        self.robot.call.assert_not_called()
+    def test_audio_node_does_not_require_legacy_hal_playback(self):
+        """门控和媒体共用节点封装，创建时不加载旧 HAL 播放类型或订阅。"""
+        from botbuddy.integrations.primebot.robot_audio import RobotAudio
+        ros = Mock()
+        modules = {
+            'rclpy': ros,
+            'rclpy.context': SimpleNamespace(Context=Mock()),
+            'rclpy.executors': SimpleNamespace(SingleThreadedExecutor=Mock()),
+            'rclpy.signals': SimpleNamespace(SignalHandlerOptions=Mock()),
+            'rclpy.qos': SimpleNamespace(QoSProfile=Mock(), ReliabilityPolicy=Mock(), DurabilityPolicy=Mock()),
+            'aimdk_msgs.srv': SimpleNamespace(),
+            'aimdk_msgs.msg': SimpleNamespace(),
+        }
+        with patch.dict('sys.modules', modules):
+            robot = RobotAudio(self.runtime)
+            self.addCleanup(robot.close)
+            robot.node.create_subscription.assert_not_called()
+            robot.node.create_client.assert_not_called()

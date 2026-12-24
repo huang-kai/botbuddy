@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""T1 SDK 音频播放、反馈与跨板临时文件管理；不负责运动或原厂 Agent 启停。"""
+"""T1、Q1 共用的 ROS 节点、音频互斥和跨板文件传输。播放及停止由 NativeMedia 管理。"""
 from __future__ import annotations
 import logging
 
@@ -12,12 +12,10 @@ import shlex
 import socket
 import stat
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import uuid
-import wave
 
 from botbuddy.config.storage import SetupError
 
@@ -25,11 +23,12 @@ logger = logging.getLogger(__name__)
 
 CANCEL = threading.Event()
 FRONTEND_LOCK = Path('/tmp/primebot-voice-frontend.lock')
-from .device import detect_device, audio_host, host_command
+from .device import detect_device, audio_host
 SSH = {'connect_timeout': 8, 'alive_interval': 5, 'alive_count': 2, 'persist_seconds': 1800}
 
 
 class AudioError(SetupError):
+    """表示语音接管、音频传输或机载接口检查失败。"""
     pass
 
 
@@ -38,15 +37,18 @@ class AudioRequestRejected(AudioError):
 
 
 def check_cancel():
+    """把会话收到的退出信号转成可清理的中断。"""
     if CANCEL.is_set():
         raise AudioError('连接关闭或收到退出信号。')
 
 
 def successful(response):
+    """同时检查机载服务的返回码和业务状态。"""
     return response.header.code == 0 and response.status.value == 1
 
 
 def ssh_options(runtime):
+    """构造非交互 SSH 参数，沿用当前应用的复用连接和旧主机记录。"""
     options = ['-o', 'BatchMode=yes', '-o', f'ConnectTimeout={SSH["connect_timeout"]}', '-o', f'ServerAliveInterval={SSH["alive_interval"]}',
                '-o', f'ServerAliveCountMax={SSH["alive_count"]}', '-o', f'ControlPath={runtime}/soc0.sock']
     # 旧安装保留自己的主机记录；新向导使用标准 SSH 配置，供独立技能共用。
@@ -55,12 +57,9 @@ def ssh_options(runtime):
     return options
 
 
-def require_robot():
-    return detect_device()
-
-
 def connect_soc0(runtime):
-    require_robot()
+    """串行建立并验证到音频主机的 SSH 连接，本地播放时跳过。"""
+    detect_device()
     if audio_host() == 'local':
         return
     # 串行建连，避免两个启动进程同时清理或创建控制 socket。
@@ -107,6 +106,7 @@ def connect_soc0(runtime):
 
 
 def soc0_connected(runtime):
+    """检查当前复用连接能否响应，不主动建立新连接。"""
     if audio_host() == 'local':
         return True
     try:
@@ -139,6 +139,7 @@ def frontend_lock():
 
 @contextlib.contextmanager
 def audio_session(runtime, factory=None):
+    """在音频锁内管理机器人节点和退出信号，结束时恢复原信号处理器。"""
     CANCEL.clear()
     old_signals = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
     for sig in old_signals:
@@ -159,14 +160,12 @@ def audio_session(runtime, factory=None):
             signal.signal(sig, handler)
 
 
-def run_child(args, timeout, payload=None, checkpoint=None):
+def run_child(args, timeout, checkpoint=None):
+    """执行可取消的跨板文件操作，超时或中断时回收子进程。"""
     with tempfile.TemporaryFile() as output:
-        proc = subprocess.Popen(args, stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL,
                                 stdout=output, stderr=subprocess.DEVNULL)
         try:
-            if payload is not None:
-                proc.stdin.write(payload)
-                proc.stdin.close()
             deadline = time.monotonic() + timeout
             while proc.poll() is None:
                 check_cancel()
@@ -176,7 +175,7 @@ def run_child(args, timeout, payload=None, checkpoint=None):
                     raise AudioError('音频子任务超时。')
                 time.sleep(.05)
             if proc.returncode:
-                raise AudioError('音频合成、解码或识别子任务失败。')
+                raise AudioError('跨板音频传输失败。')
             output.seek(0)
             return output.read(65536)
         finally:
@@ -190,17 +189,16 @@ def run_child(args, timeout, payload=None, checkpoint=None):
 
 
 class RobotAudio:
+    """持有独立的 ROS 上下文和执行器，为门控及媒体播放提供事件处理。"""
     def __init__(self, runtime):
-        require_robot()
+        """校验设备身份并初始化节点，具体服务客户端由使用方按需创建。"""
+        detect_device()
         self.runtime = runtime
         import rclpy
         from rclpy.context import Context
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.signals import SignalHandlerOptions
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-        from aimdk_msgs.msg import PlayStateChange
-        from aimdk_msgs.srv import PlayAudioFile, StopAudioPlay
-        self.ros = rclpy
         self.context = Context()
         rclpy.init(context=self.context, signal_handler_options=SignalHandlerOptions.NO)
         self.node = rclpy.create_node('qqmusic_audio_' + uuid.uuid4().hex[:8], context=self.context)
@@ -208,23 +206,15 @@ class RobotAudio:
         self.executor.add_node(self.node)
         self.qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.BEST_EFFORT,
                               durability=DurabilityPolicy.VOLATILE)
-        self.playback_events = []
-        self.playback_owner = ''
-        self.playback_submitted = False
-        self.node.create_subscription(PlayStateChange, '/aima/hal/audio/play_state', self.on_state, self.qos)
-        self.play_client = self.node.create_client(PlayAudioFile, '/aimdk_5Fmsgs/srv/PlayAudioFile')
-        self.stop_client = self.node.create_client(StopAudioPlay, '/aimdk_5Fmsgs/srv/StopAudioPlay')
-
-    def on_state(self, msg):
-        self.playback_events.append((time.monotonic(), msg.pkg_name, int(msg.state.value)))
-        self.playback_events = self.playback_events[-100:]
 
     def spin(self, seconds=.05, cancellable=True):
+        """处理一次 ROS 事件，清理阶段允许继续接收反馈。"""
         if cancellable:
             check_cancel()
         self.executor.spin_once(timeout_sec=seconds)
 
     def call(self, client, request, timeout=5, cancellable=True):
+        """限时等待服务与应答，区分明确拒绝和结果未知，超时不重发。"""
         deadline = time.monotonic() + timeout
         while not client.service_is_ready():
             self.spin(cancellable=cancellable)
@@ -246,6 +236,7 @@ class RobotAudio:
         return result
 
     def check(self):
+        """探测当前使用的媒体播放和停止服务，以及需要的 SSH 连接。"""
         from aimdk_msgs.srv import PlayMediaFile, StopTtsTraceId
         clients = [self.node.create_client(kind, '/aimdk_5Fmsgs/srv/' + kind.__name__)
                    for kind in (PlayMediaFile, StopTtsTraceId)]
@@ -257,33 +248,9 @@ class RobotAudio:
             for client in clients:
                 self.node.destroy_client(client)
 
-    def stop_owned(self):
-        from aimdk_msgs.srv import StopAudioPlay
-        # 停止接口没有任务字段；检测到其他音频接管时，不发送全局停止。
-        other = [e for e in self.playback_events if e[1] != self.playback_owner and e[2] == 1 and e[0] >= self.playback_requested_at]
-        if other:
-            raise AudioError('其他音频已接管；未调用全局停止，需确认现场声音状态。')
-        request = StopAudioPlay.Request()
-        request.request.header.stamp = self.node.get_clock().now().to_msg()
-        self.call(self.stop_client, request, cancellable=False)
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            self.spin(cancellable=False)
-            if any(e[1] == self.playback_owner and e[2] in (0, 2) for e in self.playback_events):
-                self.playback_submitted = False
-                return
-        raise AudioError('已请求音频停止，但未收到本任务的停止反馈。')
-
-    def play(self, path, on_finished=None):
-        with self.prepared_audio(path) as remote:
-            result = self.play_file(path, remote)
-            # 播放已确认结束即开放接话，不等 SSH 临时文件清理完成。
-            if on_finished is not None:
-                on_finished()
-            return result
-
     @contextlib.contextmanager
     def prepared_audio(self, path, checkpoint=None):
+        """提供音频主机可访问的路径，退出时仅清理本次上传的临时文件。"""
         if audio_host() == 'local':
             yield Path(path).resolve()
             return
@@ -307,83 +274,8 @@ class RobotAudio:
             except Exception:
                 logger.warning('临时音频清理未确认，请检查本次 /tmp/qiyuan-qqmusic.* 目录。')
 
-    def start_file(self, path, remote_path, checkpoint=None):
-        from aimdk_msgs.srv import PlayAudioFile
-        with wave.open(str(path)) as audio:
-            channels, rate, width, frames = audio.getnchannels(), audio.getframerate(), audio.getsampwidth(), audio.getnframes()
-        duration = frames / rate
-        if channels != 1 or width != 2 or rate != 24000 or not 0 < duration <= 605:
-            raise AudioError('只接受 24kHz 单声道 PCM16 WAV，最长 605 秒。')
-        # 给原厂重启提示音留出结束时间；只等待，不停止或抢占其他播放。
-        discover_until = time.monotonic() + 1
-        deadline = discover_until + 7
-        while True:
-            if checkpoint is not None:
-                checkpoint()
-            self.spin()
-            latest = {owner: state for _, owner, state in self.playback_events}
-            now = time.monotonic()
-            if now >= discover_until and not any(state == 1 for state in latest.values()):
-                break
-            if now >= deadline:
-                raise AudioError('检测到其他音频正在播放，等待超时，本次未提交。')
-        if checkpoint is not None:
-            checkpoint()
-        self.playback_owner = 'qqmusic_' + uuid.uuid4().hex
-        self.playback_events.clear()
-        req = PlayAudioFile.Request()
-        req.request.header.stamp = self.node.get_clock().now().to_msg()
-        req.file.pkg_name, req.file.file_name, req.file.file_path = self.playback_owner, remote_path.name, str(remote_path.parent)
-        req.file.info.channels, req.file.info.sample_rate, req.file.info.size = channels, rate, frames * width
-        req.file.info.sample_format, req.file.info.coding_format = 'S16_LE', 'wave'
-        req.file.priority, req.file.priority_weight = 6, 0
-        self.playback_requested_at = time.monotonic()
-        self.playback_submitted = True  # 超时请求也可能已生效，退出时仍须检查并停止。
-        try:
-            self.call(self.play_client, req)
-            self.duration_seconds = duration
-        except BaseException:
-            if self.playback_submitted:
-                self.stop_owned()
-            raise
-
-    @property
-    def playback_started(self):
-        own = [e for e in self.playback_events if e[1] == self.playback_owner]
-        return bool(own and own[-1][2] == 1)
-
-    def poll_playback(self, max_seconds=None):
-        own = [e for e in self.playback_events if e[1] == self.playback_owner]
-        began = next((e[0] for e in own if e[2] == 1), None)
-        ended = next((e[0] for e in own if began is not None and e[0] >= began and e[2] in (0, 2)), None)
-        if ended is not None:
-            self.playback_submitted = False
-            if ended - began < self.duration_seconds - max(1, self.duration_seconds * .03):
-                raise AudioError('音频提前结束，未确认完整播放。')
-            return {'seconds': round(self.duration_seconds, 2), 'playback_feedback': 'started_and_stopped'}
-        if began is not None and max_seconds is not None and time.monotonic() - began >= max_seconds:
-            elapsed = time.monotonic() - began
-            self.stop_owned()
-            return {'seconds': round(elapsed, 2), 'playback_feedback': 'stopped_at_limit'}
-        if began is None and time.monotonic() - self.playback_requested_at > 8:
-            raise AudioError('未收到本任务开始播放的状态，不能确认已出声。')
-        if time.monotonic() - self.playback_requested_at >= self.duration_seconds + 12:
-            raise AudioError('未收到本任务播放结束的状态。')
-        return None
-
-    def play_file(self, path, remote_path):
-        try:
-            self.start_file(path, remote_path)
-            while True:
-                self.spin()
-                result = self.poll_playback()
-                if result is not None:
-                    return result
-        finally:
-            if self.playback_submitted:
-                self.stop_owned()
-
     def close(self):
+        """按执行器、节点和上下文的顺序释放 ROS 资源。"""
         self.executor.remove_node(self.node)
         self.executor.shutdown()
         self.node.destroy_node()

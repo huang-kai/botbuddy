@@ -1,5 +1,5 @@
 """名称迁移必须复用配置、登录态、锁与升级恢复入口。"""
-import importlib
+from importlib.machinery import PathFinder
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BrandMigrationTests(unittest.TestCase):
+    """验证旧安装可以继续使用原命令、配置和数据，新代码只使用 botbuddy 包。"""
     def setUp(self):
+        """用临时主目录隔离安装、配置和环境变量。"""
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
@@ -27,6 +29,7 @@ class BrandMigrationTests(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def test_home_selection_is_read_only_and_ambiguous_roots_require_selection(self):
+        """保留旧安装位置，有两个候选目录时要求明确选择。"""
         self.assertEqual(data_directory(), self.root / '.botbuddy')
         self.assertFalse(data_directory().exists())
         old = self.root / '.primebuddy'
@@ -42,23 +45,24 @@ class BrandMigrationTests(unittest.TestCase):
                 self.assertEqual(data_directory(), new)
 
     def test_all_environment_aliases_use_new_name_first(self):
+        """新旧环境变量同时存在时优先采用新名称。"""
         for key in ('HOME', 'RUNTIME', 'LOG_DIR'):
             with patch.dict(os.environ, {'PRIMEBUDDY_' + key: 'old'}):
                 self.assertEqual(environment(key), 'old')
                 with patch.dict(os.environ, {'BOTBUDDY_' + key: 'new'}):
                     self.assertEqual(environment(key), 'new')
 
-    def test_old_imports_share_module_state_and_exception_types(self):
-        for name in ('config.storage', 'config.runtime', 'core.engine', 'skills.runtime'):
-            self.assertIs(importlib.import_module('primebuddy.' + name),
-                          importlib.import_module('botbuddy.' + name))
-        result = subprocess.run([sys.executable, '-m', 'primebuddy', '--version'],
+    def test_only_botbuddy_is_a_python_entry_point(self):
+        """只在本项目的 src 中检查旧包，避免用户环境中同名包干扰。"""
+        self.assertIsNone(PathFinder.find_spec('primebuddy', [str(ROOT / 'src')]))
+        result = subprocess.run([sys.executable, '-m', 'botbuddy', '--version'],
                                 env=dict(os.environ, PYTHONPATH=str(ROOT / 'src')), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         from botbuddy import __version__
         self.assertIn('BotBuddy ' + __version__, result.stdout)
 
     def test_old_skill_metadata_and_both_environment_names(self):
+        """兼容旧配置键和技能环境变量，同时拒绝冲突的两份声明。"""
         skill = self.root / 'hello'
         (skill / 'cfg').mkdir(parents=True)
         (skill / 'SKILL.md').write_text('---\nname: hello\ndescription: test\n---\n')
@@ -73,6 +77,7 @@ class BrandMigrationTests(unittest.TestCase):
             self.assertEqual(env['BOTBUDDY_' + name], env['PRIMEBUDDY_' + name])
 
     def test_old_install_upgrades_in_place_preserving_data_and_shell(self):
+        """模拟原地升级，核对旧包移除、双命令可用以及业务数据完整。"""
         home = self.root / '.primebuddy'
         (home / 'src/primebuddy').mkdir(parents=True)
         (home / 'src/primebuddy/__init__.py').write_text("__version__ = '1.0.0'\n")
@@ -94,6 +99,7 @@ class BrandMigrationTests(unittest.TestCase):
         with patch.object(install, 'prepare_logs'), patch.object(install, 'prepare_dependencies'):
             launcher = install.install(data_directory())
         self.assertEqual(launcher, home / 'bin/botbuddy')
+        self.assertFalse((home / 'src/primebuddy').exists())
         self.assertFalse((self.root / '.botbuddy').exists())
         for path, content in preserved.items():
             self.assertEqual(path.read_bytes(), content, str(path))
@@ -108,6 +114,7 @@ class BrandMigrationTests(unittest.TestCase):
         self.assertEqual(shell.count('# >>> BotBuddy PATH >>>'), 1)
 
     def test_flat_legacy_provider_config_is_not_shadowed_by_new_defaults(self):
+        """防止新默认值遮蔽旧版模型连接配置。"""
         home = self.root / '.primebuddy'
         write_config(home / 'config.yaml', {'voice': {'speech_cache_entries': 7}})
         write_config(home / 'providers.yaml', {'qianwen': {'api_key': 'test-only-old-key'}})
@@ -119,6 +126,7 @@ class BrandMigrationTests(unittest.TestCase):
         self.assertEqual((home / 'cfg/providers.yaml').stat().st_mode & 0o777, 0o600)
 
     def test_both_launchers_guard_interrupted_updates_without_importing_source(self):
+        """两套命令在升级中断时都能进入独立恢复流程。"""
         home = self.root / 'app'
         install.stage_launcher(home, home)
         journal = home / '.update/transaction.json'
@@ -135,6 +143,7 @@ class BrandMigrationTests(unittest.TestCase):
             self.assertIn('RECOVERED', recovered.stdout)
 
     def test_repository_transition_keeps_old_manifests_but_restricts_new_releases(self):
+        """验证旧发布清单可识别，新下载仍受目标仓库限制。"""
         from botbuddy.config.compatibility import validate_release, release_url
         for version, repository, filename, valid in (
                 ('1.2.1', 'primebuddy', 'primebuddy-1.2.1.rpk', True),
@@ -155,6 +164,7 @@ class BrandMigrationTests(unittest.TestCase):
                          'https://github.com/huang-kai/botbuddy/releases/download/v1.3.0/release.json')
 
     def test_old_ssh_config_block_is_replaced_without_changing_key(self):
+        """替换旧 SSH 配置标记时保留原密钥。"""
         from botbuddy.integrations.primebot.ssh_setup import configure_host
         directory = self.root / '.ssh'
         directory.mkdir()

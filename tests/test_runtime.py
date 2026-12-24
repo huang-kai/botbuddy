@@ -51,7 +51,7 @@ class RuntimeTests(unittest.TestCase):
     def test_all_business_and_voice_modules_are_project_local(self):
         for name in ('providers.qianwen.asr', 'providers.qianwen.tts',
                      'integrations.primebot.voice_cutoff',
-                     'integrations.primebot.speech_audio', 'integrations.primebot.robot_audio',
+                     'voice.audio_format', 'integrations.primebot.robot_audio',
                      'integrations.primebot.native_media', 'integrations.primebot.prepared_audio',
                      'integrations.primebot.prepare_audio_process'):
             module = importlib.import_module('botbuddy.' + name)

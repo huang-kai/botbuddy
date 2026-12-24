@@ -1,4 +1,4 @@
-"""先配置 provider，再查询云端目录选择模型；本地只保存选择与目录快照。"""
+"""管理模型配置。门控语音使用百炼连接和交互语言，旧模型目录供文本与诊断入口使用。"""
 import http.client
 import re
 import urllib.error
@@ -12,6 +12,7 @@ ROLES = ('asr', 'llm', 'tts')
 
 
 class ReselectTts(SetupError):
+    """音色选择无法继续时，请旧配置向导返回模型选择步骤。"""
     pass
 
 
@@ -36,6 +37,7 @@ def provider_models(name, settings=None):
 
 
 def parse_model_reference(role, reference, providers=None):
+    """拆分服务商和模型名，并在已有目录中核对角色与模型。"""
     if not isinstance(reference, str) or reference.count(':') != 1:
         raise SetupError(role.upper() + ' 模型须使用 provider:model 格式。')
     provider, model = reference.split(':')
@@ -53,6 +55,7 @@ def parse_model_reference(role, reference, providers=None):
 
 
 def migrate_model_config():
+    """检查旧版平铺配置，验证通过后将服务商凭据迁到独立文件。"""
     previous = config_path('model.yaml')
     config_file, providers_file = config_path('config.yaml'), config_path('providers.yaml')
     if not previous.exists() or (config_file.exists() and providers_file.exists()):
@@ -80,6 +83,7 @@ def migrate_model_config():
 
 
 def model_options(role, config):
+    """取得指定角色的模型设置并检查配置结构。"""
     options = config.get(role)
     if isinstance(options, str):
         return {'model': options}
@@ -89,6 +93,7 @@ def model_options(role, config):
 
 
 def resolve_model(role, config, providers, reference=None):
+    """把选中的模型、连接凭据和角色参数交给对应服务商组装。"""
     options = model_options(role, config)
     provider, model = parse_model_reference(role, options.get('model') if reference is None else reference, providers)
     settings = providers.get(provider)
@@ -98,6 +103,7 @@ def resolve_model(role, config, providers, reference=None):
 
 
 def load_voice_models(dialect):
+    """从百炼连接和交互语言得到 WAV 理解与语音合成配置。"""
     from botbuddy.providers.qianwen import voice_models
     settings = read_config(config_path('providers.yaml')).get('qianwen', {})
     if not settings:
@@ -106,6 +112,7 @@ def load_voice_models(dialect):
 
 
 def load_model(role='asr', override=None):
+    """为文本、独立合成和诊断命令解析已保存或临时指定的模型。"""
     migrate_model_config()
     config = load_app_config()
     providers = read_config(config_path('providers.yaml'))
@@ -134,6 +141,7 @@ def check_model(config, providers):
 
 
 def discover_models(ui, provider, settings):
+    """查询服务商的可用模型，向配置向导报告连接或权限错误。"""
     ui.info('正在查询当前可用的模型…')
     try:
         return get_provider(provider).list_models(settings)
@@ -146,6 +154,7 @@ def discover_models(ui, provider, settings):
 
 
 def configure_voice_models(ui, dialect):
+    """保存门控语音所需的百炼连接，保留其他服务商和既有模型设置。"""
     from botbuddy.providers.qianwen import configure, voice_models
     providers = config_path('providers.yaml')
     services = read_config(providers)
@@ -159,6 +168,7 @@ def configure_voice_models(ui, dialect):
 
 
 def configure_language(ui, dialect, choose_language):
+    """按向导选择或命令行指定的语言更新持久配置。"""
     from botbuddy.providers.qianwen import LANGUAGES
     if choose_language:
         codes = list(LANGUAGES)
@@ -174,6 +184,7 @@ def configure_language(ui, dialect, choose_language):
 
 
 def configure_model(ui):
+    """供独立诊断工具使用，按角色选择模型和合成音色。"""
     migrate_model_config()
     config = load_app_config()
     providers = read_config(config_path('providers.yaml'))

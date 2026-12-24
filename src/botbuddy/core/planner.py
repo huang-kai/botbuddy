@@ -1,4 +1,4 @@
-"""按需加载 Agent Skills；执行前暂停，实际结果回传后继续工具循环。"""
+"""将文字或整句录音规划为候选任务。技能执行由宿主接管，实际结果按工具调用编号回传。"""
 import json
 import re
 from dataclasses import dataclass, field
@@ -7,7 +7,7 @@ from botbuddy.config.storage import SetupError
 from botbuddy.core.engine import Context, validate_plan, exclusive_interaction
 from botbuddy.providers import chat
 from botbuddy.providers.http import planning_connection
-from botbuddy.skills.slots import voice_intents
+from botbuddy.skills.slots import intent_name, voice_intents
 
 SYSTEM = '''你是 BotBuddy 机器人应用 Agent，使用已发现的 Agent Skills 完成用户请求。
 目录只有名称、描述和位置。先通过 read_skill_file 读取选中技能的 SKILL.md，遵循其中步骤；
@@ -48,6 +48,7 @@ CANTONESE_ACTION = re.compile(
 
 def claims_action(reply):
     # 仅拦截明确的动作进度/承诺；能力介绍、操作说明和澄清问句仍可直接回复。
+    """识别未提交任务就声称正在执行或已经成功的答复，保留普通问句。"""
     for sentence in re.split(r'(?<=[。！？!?；;\n])', reply):
         claim = ACTION_PROMISE.search(sentence) or CANTONESE_ACTION.search(sentence)
         if claim is None:
@@ -77,6 +78,7 @@ TOOLS = [
 
 @dataclass
 class AgentState:
+    """保存一轮请求的消息、已读技能、实时清单和调用预算，防止重复写入。"""
     messages: list
     config: dict | None
     context: Context
@@ -93,7 +95,9 @@ class AgentState:
 
 
 class Proposal(dict):
+    """携带确认条件和恢复位置的候选计划，沿用执行器接受的字典格式。"""
     def __init__(self, value, state, call_id=None, *, control=''):
+        """记录产生计划的工具调用，区分口头回复、会话控制和待执行任务。"""
         super().__init__(value)
         self.state, self.call_id = state, call_id
         self.control = control
@@ -103,11 +107,29 @@ class Proposal(dict):
 
 
 def tool_result(state, call_id, result):
+    """用原调用编号把真实工具结果写回对话，供后续规划使用。"""
     state.messages.append({'role': 'tool', 'tool_call_id': call_id,
                            'content': json.dumps(result, ensure_ascii=False)})
 
 
-def _voice_skill(state, registry, skill, document):
+def _refresh_context(state, registry, skill):
+    """先作废旧清单。新查询即使返回空对象，也不能用旧目标通过校验。"""
+    state.context.checkpoint()
+    state.snapshots.pop(skill, None)
+    result = registry.planning_context(state.context, skill)
+    state.snapshots.update(result)
+    return result
+
+
+def _load_skill(state, registry, skill, *, voice, for_model=True):
+    """核对技能正文。语音首次读取同时查清单，直接提交时省去发给模型的扩展资料。"""
+    document = registry.read_file(skill, 'SKILL.md')
+    has_context = registry.skills[skill].get('adapter', {}).get('context')
+    if voice and skill not in state.loaded and has_context:
+        _refresh_context(state, registry, skill)
+    state.loaded.add(skill)
+    if not voice or not for_model:
+        return document
     # 只向模型暴露动作字段，不发送宿主的命令、预检和确认模板。
     actions = {}
     for key, action in document['actions'].items():
@@ -122,18 +144,73 @@ def _voice_skill(state, registry, skill, document):
         except (SetupError, OSError, UnicodeError):
             # 可选参考不可读时仍允许按原流程请求文件，不能放宽路径和大小限制。
             pass
-    if registry.skills[skill].get('adapter', {}).get('context'):
-        # snapshots 也供确认阶段使用，不能把上句的清单带进新请求。
+    if has_context and skill in state.snapshots:
+        result['context'] = state.snapshots[skill]
+    return result
+
+
+def _read_tool(state, registry, name, args, voice):
+    """只允许读取已发现的技能，先看 SKILL.md，再读参考文件或刷新上下文。"""
+    if name not in ('read_skill_file', 'get_skill_context') or not isinstance(args, dict):
+        raise ValueError('未知平台工具')
+    expected = {'skill', 'path'} if name == 'read_skill_file' else {'skill'}
+    if set(args) != expected or not isinstance(args['skill'], str) or args['skill'] not in registry.skills:
+        raise ValueError('技能读取参数无效')
+    skill = args['skill']
+    if name == 'get_skill_context':
         if skill not in state.loaded:
-            state.context.checkpoint()
-            state.snapshots.pop(skill, None)
-            state.snapshots.update(registry.planning_context(state.context, skill))
-        if skill in state.snapshots:
-            result['context'] = state.snapshots[skill]
+            raise ValueError('先读取 SKILL.md，再查询技能上下文。')
+        return _refresh_context(state, registry, skill)
+    if args['path'] == 'SKILL.md':
+        return _load_skill(state, registry, skill, voice=voice)
+    if skill not in state.loaded:
+        raise ValueError('先读取 SKILL.md，再读取参考文件。')
+    return registry.read_file(skill, args['path'])
+
+
+def _submit_tasks(state, registry, call_id, tasks, *, direct=False, comment=False):
+    """两条规划路径共用一个提交点，整批校验通过才登记任务和确认要求。"""
+    if not isinstance(tasks, list) or not tasks:
+        raise ValueError('execute_tasks 须提供非空 tasks')
+    if state.failed:
+        raise ValueError('本轮已有未成功任务，不能自动继续写入。')
+    guarded = []
+    for task in tasks:
+        if (not isinstance(task, dict) or not isinstance(task.get('skill'), str)
+                or task['skill'] not in state.loaded):
+            raise ValueError('执行前须读取技能 SKILL.md。')
+        spec = state.intents.get(intent_name(task['skill'], task.get('action')))
+        if spec:
+            if spec.missing(task.get('args')):
+                return Proposal({'reply': spec.ask, 'tasks': []}, state)
+            guarded.append((task, spec))
+    try:
+        plan = validate_plan({'reply': '', 'tasks': tasks}, registry)
+    except ValueError:
+        if len(tasks) == 1 and guarded:
+            return Proposal({'reply': guarded[0][1].ask, 'tasks': []}, state)
+        raise
+    result = Proposal(plan, state, call_id)
+    for task, spec in guarded:
+        ask, confirm = spec.check(task['args'], state.snapshots.get(spec.skill))
+        if ask:
+            return Proposal({'reply': ask, 'tasks': []}, state)
+        if confirm:
+            result.slot_confirmations[task['id']] = confirm
+    fingerprints = {json.dumps([t['skill'], t['action'], t['args']], sort_keys=True, ensure_ascii=False)
+                    for t in tasks}
+    if (state.tasks + len(tasks) > 8 or len(fingerprints) != len(tasks)
+            or state.attempted.intersection(fingerprints)):
+        raise ValueError('任务重复或本轮超过八个任务；不自动重试写入。')
+    state.tasks += len(tasks)
+    state.attempted.update(fingerprints)
+    result.single_intent = direct
+    result.require_confirmation = comment or (state.followup and bool(guarded))
     return result
 
 
 def advance(state, registry, voice_commands=()):
+    """循环处理只读工具，遇到任务、口头回复或会话控制时把决定交还宿主。"""
     while state.calls < 12:
         state.context.checkpoint()
         state.calls += 1
@@ -202,74 +279,18 @@ def advance(state, registry, voice_commands=()):
         state.messages.append({'role': 'assistant', 'content': '' if intent else message.get('content') or '',
                                'tool_calls': calls})
         if intent:
-            document = registry.read_file(intent.skill, 'SKILL.md')
-            _voice_skill(state, registry, intent.skill, document)
-            state.loaded.add(intent.skill)
-            args = {'tasks': [dict(id='1', skill=intent.skill, action=intent.action, args=args, after=[])]}
-            name = 'execute_tasks'
+            _load_skill(state, registry, intent.skill, voice=True, for_model=False)
+            return _submit_tasks(state, registry, call_id, [intent.task(args)], direct=True, comment=bool(extra))
         if name == 'execute_tasks':
-            if not isinstance(args, dict) or set(args) != {'tasks'} or not isinstance(args['tasks'], list) or not args['tasks']:
+            if not isinstance(args, dict) or set(args) != {'tasks'}:
                 raise ValueError('execute_tasks 须提供非空 tasks')
-            if state.failed:
-                raise ValueError('本轮已有未成功任务，不能自动继续写入。')
-            if any(not isinstance(task, dict) or not isinstance(task.get('skill'), str)
-                   or task['skill'] not in state.loaded for task in args['tasks']):
-                raise ValueError('执行前须读取技能 SKILL.md。')
-            intents = [state.intents.get(f"intent__{t['skill']}__{t.get('action')}") for t in args['tasks']]
-            for task, spec in zip(args['tasks'], intents):
-                if spec and (not isinstance(task.get('args'), dict)
-                             or set(spec.tool['function']['parameters']['required']) - task['args'].keys()):
-                    return Proposal({'reply': spec.ask, 'tasks': []}, state)
-            try:
-                proposal = validate_plan({'reply': '', 'tasks': args['tasks']}, registry)
-            except ValueError:
-                if len(intents) == 1 and intents[0]:
-                    return Proposal({'reply': intents[0].ask, 'tasks': []}, state)
-                raise
-            confirmations = {}
-            for task, spec in zip(proposal['tasks'], intents):
-                if spec:
-                    ask, confirm = spec.check(task['args'], state.snapshots.get(spec.skill))
-                    if ask:
-                        return Proposal({'reply': ask, 'tasks': []}, state)
-                    if confirm:
-                        confirmations[task['id']] = confirm
-            fingerprints = [json.dumps([task['skill'], task['action'], task['args']], sort_keys=True, ensure_ascii=False)
-                            for task in proposal['tasks']]
-            if state.tasks + len(fingerprints) > 8 or state.attempted.intersection(fingerprints) or len(set(fingerprints)) != len(fingerprints):
-                raise ValueError('任务重复或本轮超过八个任务；不自动重试写入。')
-            state.tasks += len(fingerprints)
-            state.attempted.update(fingerprints)
-            result = Proposal(proposal, state, call_id)
-            result.single_intent = intent is not None
-            result.slot_confirmations = confirmations
-            result.require_confirmation = bool((intent and message.get('content')) or
-                                               (state.followup and any(intents)))
-            return result
-        if name not in ('read_skill_file', 'get_skill_context') or not isinstance(args, dict):
-            raise ValueError('未知平台工具')
-        expected = {'skill', 'path'} if name == 'read_skill_file' else {'skill'}
-        if set(args) != expected or not isinstance(args['skill'], str) or args['skill'] not in registry.skills:
-            raise ValueError('技能读取参数无效')
-        skill = args['skill']
-        if name == 'read_skill_file':
-            if args['path'] != 'SKILL.md' and skill not in state.loaded:
-                raise ValueError('先读取 SKILL.md，再读取参考文件。')
-            result = registry.read_file(skill, args['path'])
-            if args['path'] == 'SKILL.md':
-                if voice_commands:
-                    result = _voice_skill(state, registry, skill, result)
-                state.loaded.add(skill)
-        else:
-            if skill not in state.loaded:
-                raise ValueError('先读取 SKILL.md，再查询技能上下文。')
-            result = registry.planning_context(state.context, skill)
-            state.snapshots.update(result)
-        tool_result(state, call_id, result)
+            return _submit_tasks(state, registry, call_id, args['tasks'])
+        tool_result(state, call_id, _read_tool(state, registry, name, args, bool(voice_commands)))
     raise ValueError('Agent 本轮超过十二次模型调用。')
 
 
 def plan(text, registry, config=None, history=None, skill_context=None, context=None):
+    """校验文本长度并走常规 Agent 工具流程。"""
     if not isinstance(text, str) or not text.strip() or len(text) > 500:
         raise ValueError('请输入 1 至 500 字的指令')
     return _plan(SYSTEM, {'role': 'user', 'content': text}, registry, config, history, skill_context, context)
@@ -287,6 +308,7 @@ CONTROL_EXAMPLES = {
 
 @planning_connection()
 def plan_audio(pcm, registry, config, history=None, skill_context=None, context=None, *, confirming=False):
+    """将本次 PCM 封装为 WAV。待确认时先隔离判断，只有新请求才能重新规划。"""
     from botbuddy.providers.qianwen.llm import audio_message
     confirm, cancel, leave = CONTROL_EXAMPLES.get(config.get('language'), ('确认', '取消', '退出助手'))
     audio = audio_message(pcm)
@@ -316,6 +338,7 @@ execute_tasks 的 args 只能填所选动作 parameters 中的字段。required 
 
 
 def _plan(prompt, user, registry, config, history, skill_context, context, voice_commands=()):
+    """组装本轮目录和最近对话，只向普通话语音提供已注册的意图工具。"""
     intents = voice_intents(registry) if voice_commands and config.get('language') == 'zh' else {}
     followup = bool(intents and history and history[-1].get('role') == 'assistant'
                     and str(history[-1].get('content', '')).rstrip().endswith(('？', '?')))
@@ -346,6 +369,7 @@ read_skill_file、真实清单核对、确认和执行。本轮无需再读文�
 
 
 def continue_plan(proposal, results, registry):
+    """消费一次执行结果。单项意图和独占应用到此结束，其余任务可继续规划。"""
     if not isinstance(proposal, Proposal):
         return {'reply': '', 'tasks': []}
     if proposal.call_id is None:

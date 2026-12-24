@@ -34,6 +34,18 @@ class ReleaseManifestTests(unittest.TestCase):
                 'version': 1, 'cli': {'configure': ['main.py', 'configure']}}}))
             self.skills.append(skill)
 
+    def test_local_framework_lists_only_the_bundled_official_skills(self):
+        """测试包按实际选择记录随包技能，保留原有的版本兼容范围。"""
+        defaults = load_release(self.source / 'release.json')
+        with patch.object(builder, 'ROOT', self.source):
+            for name, skills, expected in [('lights', self.skills[1:2], ['yeelight']), ('empty', [], [])]:
+                with self.subTest(name=name):
+                    framework, *_ = builder.build_releases(self.root / name, skills)
+                    with zipfile.ZipFile(framework) as archive:
+                        embedded = json.loads(archive.read('release.json'))
+                    self.assertEqual(embedded['bundled_skills'], expected)
+                    self.assertEqual(embedded['skills'], defaults['skills'])
+
     def test_complete_release_has_verified_assets_and_matching_embedded_manifest(self):
         with patch.object(builder, 'ROOT', self.source):
             paths = builder.build_releases(self.root / 'output', self.skills, release=True)

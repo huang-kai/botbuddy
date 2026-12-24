@@ -15,7 +15,9 @@ from test_t1 import SDK_ROOT, message_class
 
 
 class CutoffTests(unittest.TestCase):
+    """以两种机型的门控消息模拟完整语音窗口和退出清理。"""
     def setUp(self):
+        """隔离运行目录，固定时钟并初始化模拟的服务状态。"""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.runtime = Path(directory.name)
@@ -28,6 +30,7 @@ class CutoffTests(unittest.TestCase):
         self.code, self.status = 0, 1
 
     def robot(self, series='t1'):
+        """优先解析机载 SDK 定义，缺少 SDK 时使用仅供离线测试的类型。"""
         sdk = SDK_ROOT / ('qyro-' + series + '-sdk') / 'aimdk_msgs'
         if sdk.exists():
             definitions = {p.stem: p.read_text() for p in sdk.rglob('*.msg')}
@@ -37,15 +40,19 @@ class CutoffTests(unittest.TestCase):
                                            for name in ('KwsResult', 'VadResult', 'Request', 'Response'))
         else:
             class Request:
+                """最小门控请求定义。"""
                 MASK_KWS, MASK_VAD, MASK_ALL = 3, 7, 63
             class Kws:
+                """最小唤醒消息定义。"""
                 keyword = event_id = ''
                 header = NS(stamp=NS(sec=0, nanosec=0))
             class Vad:
+                """最小语音分段消息定义。"""
                 BOS, CONTINUE, EOS = 1, 2, 3
                 event_id, vad_state, pcm = '', 0, b''
                 header = NS(stamp=NS(sec=0, nanosec=0))
             def response():
+                """按服务约定构造嵌套响应头。"""
                 return NS(header=NS(header=NS(code=0), status=NS(value=0)))
             kws, vad, request = Kws, Vad, Request
         self.kws, self.vad = kws, vad
@@ -59,15 +66,18 @@ class CutoffTests(unittest.TestCase):
         sdk_modules.start()
         self.addCleanup(sdk_modules.stop)
         def subscribe(kind, topic, callback, qos):
+            """记录话题回调并检查实时音频的订阅策略。"""
             self.assertEqual((qos.depth, qos.reliability, qos.durability), (10, 'best_effort', 'volatile'))
             self.subscriptions[topic] = callback
             return topic
         def send(req):
+            """记录门控档位和规则，模拟服务应答。"""
             self.requests.append((req.mask, list(req.rules)))
             result = response()
             result.header.header.code, result.header.status.value = self.code, self.status
             return NS(done=lambda: True, result=lambda: result)
         def client(kind, name):
+            """只允许向约定的语音门控服务发送请求。"""
             self.assertEqual(name, '/aima/agent/speech/cutoff')
             return NS(service_is_ready=lambda: True, call_async=send)
         robot = RobotAudio.__new__(RobotAudio)
@@ -77,12 +87,14 @@ class CutoffTests(unittest.TestCase):
         return robot
 
     def microphone(self, series='t1'):
+        """启动模拟输入并注册测试结束后的清理。"""
         mic = CutoffVoiceInput(self.runtime, self.robot(series))
         self.addCleanup(mic.close)
         mic.start()
         return mic
 
     def publish(self, state=None, event='turn', pcm=b'\x01\x00' * 1600, stamp=None):
+        """向原有订阅注入唤醒事件或语音片段。"""
         if state is None:
             msg = self.kws()
             msg.keyword = 'yuan2 zai3'
@@ -96,6 +108,7 @@ class CutoffTests(unittest.TestCase):
         self.subscriptions[topic](msg)
 
     def test_waits_for_keyword_and_requires_new_wake_at_30_seconds(self):
+        """启动和 30 秒超时后都必须等到新唤醒词。"""
         mic = self.microphone()
         self.publish(1)
         self.publish(3)
@@ -122,6 +135,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (7, []))
 
     def test_q1_only_passes_one_complete_current_event_including_bos_and_eos_samples(self):
+        """Q1 按事件编号合并首尾在内的整句采样。"""
         mic = self.microphone('q1')
         self.publish()
         mic.check_health()
@@ -148,10 +162,12 @@ class CutoffTests(unittest.TestCase):
         self.assertFalse(self.subscriptions)
 
     def test_cancelled_exit_still_requests_full_mask_with_empty_rules_once(self):
+        """收到取消信号后仍应请求一次全开并清空规则。"""
         from botbuddy.integrations.primebot.robot_audio import CANCEL
         mic = self.microphone('q1')
         calls = []
         def restore(client, request, *, cancellable):
+            """记录恢复请求是否忽略了已经触发的退出信号。"""
             calls.append((request.mask, list(request.rules), cancellable))
         with patch.object(mic.robot, 'call', side_effect=restore):
             CANCEL.set()
@@ -163,6 +179,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(calls, [(63, [], False)])
 
     def test_failed_restore_is_visible_and_never_recorded_as_success(self):
+        """检查恢复失败会向调用方报告。"""
         mic = self.microphone()
         self.status = 2
         with self.assertRaisesRegex(AudioError, 'mask=63'):
@@ -172,6 +189,7 @@ class CutoffTests(unittest.TestCase):
         self.assertFalse(self.subscriptions)
 
     def test_rejected_first_mask_does_not_replace_another_apps_rules_on_cleanup(self):
+        """首次写入被明确拒绝时不再覆盖其他应用的策略。"""
         self.status = 2
         with self.assertRaises(AudioError):
             self.microphone()
@@ -180,6 +198,7 @@ class CutoffTests(unittest.TestCase):
         self.assertFalse(self.subscriptions)
 
     def test_unknown_first_response_also_attempts_restore(self):
+        """首次写入结果未知时仍尝试恢复全开。"""
         self.status = 0
         with self.assertRaises(AudioError):
             self.microphone()
@@ -188,6 +207,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests, [(3, []), (63, [])])
 
     def test_unconfirmed_mask_change_stops_future_capture_and_restores_on_exit(self):
+        """切换档位未确认时停止收音并在退出时恢复。"""
         mic = self.microphone()
         self.publish()
         mic.check_health()
@@ -209,6 +229,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (63, []))
 
     def test_noise_or_replayed_wake_cannot_reopen_expired_window(self):
+        """噪声或重复唤醒事件不能重开已过期窗口。"""
         mic = self.microphone()
         self.publish(event='kw1')
         mic.check_health()
@@ -227,6 +248,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (3, []))
 
     def test_processing_and_playback_cannot_keep_silence_window_open(self):
+        """处理与播音占用接话时间，不能延长窗口。"""
         mic = self.microphone()
         self.publish()
         mic.check_health()
@@ -253,6 +275,7 @@ class CutoffTests(unittest.TestCase):
         self.assertTrue(mic.events.empty())
 
     def test_long_task_uses_remaining_window_and_health_loss_prevents_reopening(self):
+        """长任务按剩余时间恢复接话，接口离线时不能继续收音。"""
         mic = self.microphone()
         self.publish()
         mic.check_health()
@@ -271,12 +294,14 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (3, []))
 
     def test_unfinished_legacy_session_blocks_cutoff_writes(self):
+        """遗留恢复记录未处理时禁止写门控。"""
         (self.runtime / 'agent_mode.json').write_text('{}')
         with self.assertRaisesRegex(AudioError, 'agent_mode'):
             self.microphone()
         self.assertEqual(self.requests, [])
 
     def test_incompatible_message_header_cannot_enable_cutoff(self):
+        """不兼容的消息头在接管前被拒绝。"""
         robot = self.robot()
         with patch.dict(sys.modules, {'aimdk_msgs.msg': NS(
                 KwsResult=lambda: NS(event_id='', keyword=''), VadResult=self.vad)}):
@@ -287,6 +312,7 @@ class CutoffTests(unittest.TestCase):
         self.assertFalse(self.requests)
 
     def test_missing_service_definitions_fail_before_writing(self):
+        """缺少接口定义时不会发出门控请求。"""
         with patch.dict(sys.modules, {'aimdk_msgs.srv': NS(), 'aimdk_msgs.msg': NS()}):
             from botbuddy.integrations.primebot.voice_cutoff import cutoff_types
             with self.assertRaisesRegex(AudioError, 'SetVoiceCutoff'):
@@ -294,12 +320,14 @@ class CutoffTests(unittest.TestCase):
         self.assertFalse(self.requests)
 
     def dialogue(self, inputs, responses, registry=None, **options):
+        """模拟原厂订阅、模型和音频输出，驱动实际语音主循环。"""
         from botbuddy.config.storage import config_path, write_config
         from botbuddy.core.engine import Context
         from botbuddy.skills.registry import Registry
         from botbuddy.voice.session import serve
         robot = self.robot('q1')
         def spin(seconds=.05, **kwargs):
+            """按测试顺序向主循环注入事件。"""
             if seconds == 0:
                 return
             action = next(events)
@@ -316,6 +344,7 @@ class CutoffTests(unittest.TestCase):
         robot.check = lambda: dict(play_service=True, stop_service=True, soc0_ssh_connected=True)
         played = []
         def play(path, on_finished=None, **kwargs):
+            """记录模拟播报并触发完成回调。"""
             played.append(path.read_bytes())
             if on_finished:
                 on_finished()
@@ -341,6 +370,7 @@ class CutoffTests(unittest.TestCase):
         return played, [call.args[0] for call in http.call_args_list]
 
     def test_default_session_only_uses_omni_and_mandarin_without_asr_config(self):
+        """没有 ASR 配置也能以默认普通话规划。"""
         from test_tts import tts_fixture
         wav, result = tts_fixture()
         answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': '你好。'}}]}
@@ -352,6 +382,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual([mask for mask, _ in self.requests], [3, 7, 3, 7, 63])
 
     def test_exclusive_release_invalidates_old_callbacks_and_expired_answers(self):
+        """交还独占交互时废弃旧回调与过期回答。"""
         mic = self.microphone()
         self.publish()
         mic.check_health()
@@ -373,6 +404,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests, [(3, []), (7, []), (3, []), (3, [])])
 
     def test_bad_or_incomplete_segments_do_not_extend_silence_deadline(self):
+        """错误的分段或残句不能延长接话截止时间。"""
         mic = self.microphone()
         self.publish()
         mic.check_health()
@@ -394,6 +426,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (3, []))
 
     def test_host_reasserts_keyword_only_after_exclusive_child_even_if_cached(self):
+        """独占应用退出后强制重写唤醒档位。"""
         mic = self.microphone()
         generation = mic.suspend_interaction(0)
         self.publish()
@@ -408,6 +441,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (63, []))
 
     def test_session_wake_wav_response_standby_and_cleanup(self):
+        """验证从唤醒、WAV 请求、播报到待机和退出的完整顺序。"""
         from test_tts import tts_fixture
         wav, result = tts_fixture()
         answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': '你好呀。'}}]}
@@ -420,12 +454,14 @@ class CutoffTests(unittest.TestCase):
         self.assertIsNone(download.get_header('Authorization'))
 
     def test_foreign_confirmation_is_translated_without_audio_tools_or_execution(self):
+        """外语确认只翻译提示文本，不开放执行工具。"""
         from test_tts import tts_fixture
         from test_voice import VoiceRegistry
         registry = VoiceRegistry()
         light = registry.load('yeelight')
         light.confirmation.side_effect = lambda *args: '打开餐桌灯'
         def tool(identifier, name, args):
+            """构造带调用编号的模拟工具请求。"""
             call = {'type': 'function', 'id': identifier, 'function': {'name': name, 'arguments': json.dumps(args)}}
             return {'choices': [{'finish_reason': 'tool_calls', 'message': {'tool_calls': [call]}}]}
         task = dict(id='light', skill='yeelight', action='set_power', after=[],
@@ -446,12 +482,14 @@ class CutoffTests(unittest.TestCase):
         light.run.assert_not_called()
 
     def test_confirmation_expires_with_wake_and_never_uses_skill_arguments_as_user_words(self):
+        """新唤醒使原确认失效，提案参数不能充当用户原话。"""
         from test_tts import tts_fixture
         from test_voice import VoiceRegistry
         registry = VoiceRegistry()
         light = registry.load('yeelight')
         light.confirmation.side_effect = lambda *args: '打开餐桌灯'
         def tool(identifier, name, args):
+            """构造带调用编号的模拟工具请求。"""
             call = {'type': 'function', 'id': identifier, 'function': {'name': name, 'arguments': json.dumps(args)}}
             return {'choices': [{'finish_reason': 'tool_calls', 'message': {'tool_calls': [call]}}]}
         task = dict(id='light', skill='yeelight', action='set_power', after=[],

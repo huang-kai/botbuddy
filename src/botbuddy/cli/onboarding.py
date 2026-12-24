@@ -11,6 +11,7 @@ from botbuddy.skills.manager import install, configure, load_skill_records, disc
 
 def bundled_skills():
     # RPK 内容为 ZIP；保留旧 ZIP 包兼容，源码中不保留第二份业务实现。
+    """只读检查随包 RPK 的技能身份和版本，拒绝重名或无效包。"""
     bundles = {}
     for archive in sorted((application_directory() / 'resource/bundled').glob('*')):
         if archive.suffix.lower() not in ('.rpk', '.zip'):
@@ -41,6 +42,7 @@ def bundled_skills():
 
 
 def configure_robot(ui):
+    """识别所在板并准备必要的跨板音频连接，安装阶段不写语音门控。"""
     from botbuddy.integrations.primebot.ssh_setup import local_identity, setup_voice_ssh
     try:
         identity = local_identity()
@@ -62,6 +64,7 @@ def configure_robot(ui):
 
 
 def onboard(ui, *, dialect='zh', choose_language=True):
+    """引导用户完成连接和语言选择，再依次运行所选技能自己的配置向导。"""
     from botbuddy import __version__
     ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 交互语言 → 技能配置')
     ui.info('方向键移动，空格多选，回车确认；Ctrl+C 可取消并保留已完成步骤。')

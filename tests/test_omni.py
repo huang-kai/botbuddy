@@ -11,7 +11,9 @@ from botbuddy.providers.qianwen.llm import audio_message, chat
 
 
 class OmniTests(unittest.TestCase):
+    """用模拟 HTTP 应答验证 Omni 语音、文字和工具之间的消息约定。"""
     def test_plain_reply_omits_tools_and_json_mode(self):
+        """纯口头回复不发送工具或强制 JSON 格式。"""
         config = build_config('llm', 'qwen3.8-omni-flash',
                               {'api_key': 'fixture', 'api_host': 'dashscope.aliyuncs.com'})
         with patch('urllib.request.build_opener') as opener:
@@ -22,6 +24,7 @@ class OmniTests(unittest.TestCase):
         self.assertTrue({'response_format', 'tools', 'parallel_tool_calls'}.isdisjoint(body))
 
     def test_audio_exposes_required_arguments_without_host_command_templates(self):
+        """模型只能看到必需的参数信息，不能获得宿主命令模板。"""
         from botbuddy.core.planner import plan_audio
         from test_voice import VoiceRegistry
         registry = VoiceRegistry()
@@ -37,6 +40,7 @@ class OmniTests(unittest.TestCase):
         self.assertIn('confirmation', action)
 
     def test_lang_guides_audio_without_transcription_or_changing_control_protocol(self):
+        """语言只影响理解和输出，不改变控制选项或引入转写。"""
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from botbuddy.core.planner import plan_audio
@@ -72,6 +76,7 @@ class OmniTests(unittest.TestCase):
             self.assertEqual(http.call_count, 6)
 
     def test_cantonese_action_promises_still_require_a_real_tool(self):
+        """粤语口头承诺也必须有对应的任务提交。"""
         from botbuddy.core.planner import claims_action
         for text in ('我已經幫你開咗燈。', '已經播放緊喇。', '我而家幫你閂燈。', '我帮你熄咗盏灯。',
                      '我幫你搵 Adele 嘅歌嚟播。', '我幫你播首歌。'):
@@ -80,6 +85,7 @@ class OmniTests(unittest.TestCase):
             self.assertFalse(claims_action(text), text)
 
     def test_new_request_during_confirmation_cannot_approve_the_old_plan(self):
+        """确认期间提出新要求时不能放行上一项操作。"""
         from botbuddy.core.planner import plan_audio
         from test_voice import VoiceRegistry
         call = {'type': 'function', 'id': 'ctl', 'function': {'name': 'voice_control',
@@ -97,6 +103,7 @@ class OmniTests(unittest.TestCase):
                 plan_audio(b'ab' * 4000, VoiceRegistry(), {'dialect': '普通话'}, confirming=True)
 
     def test_single_chat_request_carries_pcm16_wav_and_function_tools(self):
+        """解开实际请求中的 WAV，验证原始样本和工具同时送达。"""
         config = build_config('llm', 'qwen3.8-omni-flash',
                               {'api_key': 'fixture', 'api_host': 'dashscope.aliyuncs.com'})
         pcm = b'\x12\x34' * 4800
@@ -122,6 +129,7 @@ class OmniTests(unittest.TestCase):
             self.assertEqual(wav.readframes(4800), pcm)
 
     def test_voice_decision_reads_same_skill_and_returns_results_to_same_call(self):
+        """执行结果按原技能调用编号回传，避免串到其他工具。"""
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from botbuddy.core.engine import Context, execute
@@ -129,9 +137,11 @@ class OmniTests(unittest.TestCase):
         from botbuddy.providers.qianwen import voice_models
         from botbuddy.skills.registry import Registry
         def tool(identifier, name, args):
+            """组装带唯一调用编号的模拟工具请求。"""
             return {'tool_calls': [{'type': 'function', 'id': identifier, 'function': {
                 'name': name, 'arguments': json.dumps(args)}}]}
         def response(message):
+            """包装成模型正常结束的 HTTP 响应。"""
             reason = 'tool_calls' if 'tool_calls' in message else 'stop'
             return io.BytesIO(json.dumps({'choices': [{'finish_reason': reason, 'message': message}]}).encode())
         config, _ = voice_models({'api_key': 'fixture', 'api_host': 'dashscope.aliyuncs.com'}, 'yue')
@@ -166,6 +176,7 @@ class OmniTests(unittest.TestCase):
             self.assertEqual(json.loads(third[-1]['content']), results)
 
     def test_control_can_only_confirm_a_pending_plan_on_a_fresh_audio_turn(self):
+        """只有本轮独立录音才能给待确认计划授权。"""
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from botbuddy.core.planner import plan_audio
@@ -173,6 +184,7 @@ class OmniTests(unittest.TestCase):
         from botbuddy.skills.registry import Registry
         config, _ = voice_models({'api_key': 'fixture', 'api_host': 'dashscope.aliyuncs.com'}, 'yue')
         def control(words):
+            """模拟模型返回指定的会话控制指令。"""
             message = {'tool_calls': [{'type': 'function', 'id': 'ctl', 'function': {
                 'name': 'voice_control', 'arguments': json.dumps({'words': words})}}]}
             return io.BytesIO(json.dumps({'choices': [{'finish_reason': 'tool_calls', 'message': message}]}).encode())

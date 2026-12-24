@@ -84,17 +84,13 @@ class BridgeTests(unittest.TestCase):
         request, response = (self.sdk / 'interaction/srv/PlayTts.srv').read_text().split('\n---\n')
         definitions.update(Request=request, Response=response)
         cache = {}
-        self.asr = message_class('AsrResult', definitions, cache)
         self.state = message_class('CommonState', definitions, cache)
         self.tts = NS(Request=message_class('Request', definitions, cache),
                       Response=message_class('Response', definitions, cache))
         modules = {
             'aimdk_msgs': NS(),
-            'aimdk_msgs.msg': NS(AsrResult=self.asr, CommonState=self.state),
+            'aimdk_msgs.msg': NS(CommonState=self.state),
             'aimdk_msgs.srv': NS(PlayTts=self.tts),
-            'rclpy': NS(),
-            'rclpy.qos': NS(QoSProfile=lambda **kw: NS(**kw),
-                ReliabilityPolicy=NS(RELIABLE='reliable'), DurabilityPolicy=NS(VOLATILE='volatile')),
         }
         patcher = patch.dict(sys.modules, modules)
         patcher.start()
@@ -102,7 +98,6 @@ class BridgeTests(unittest.TestCase):
         self.node = Mock()
         self.node.get_name.return_value = 'botbuddy_test'
         self.node.get_namespace.return_value = '/'
-        self.node.get_publishers_info_by_topic.return_value = []
         self.node.get_node_names_and_namespaces.return_value = [('botbuddy_test', '/')]
         self.node.get_clock.return_value.now.return_value = NS(to_msg=lambda: NS(sec=123, nanosec=0), nanoseconds=123)
         self.bridge = SdkBridge(self.node, 'namespaced')
@@ -120,35 +115,16 @@ class BridgeTests(unittest.TestCase):
         return self.bridge.on_tts(request or self.request(), self.tts.Response())
 
     def test_installed_types_match_supplied_sdk_fields(self):
-        self.assertEqual(sdk_types(), (self.asr, self.tts, self.state))
-        with patch.dict(sys.modules, {'aimdk_msgs.msg': NS(AsrResult=lambda: NS(), CommonState=self.state)}):
+        self.assertEqual(sdk_types(), (self.tts, self.state))
+        with patch.dict(sys.modules, {'aimdk_msgs.msg': NS(CommonState=NS())}):
             with self.assertRaisesRegex(SetupError, '字段不匹配'):
                 sdk_types()
 
     def test_cutoff_serves_tts_without_loading_or_publishing_asr(self):
-        with patch.dict(sys.modules, {'aimdk_msgs.msg': NS(CommonState=self.state)}):
-            bridge = SdkBridge(self.node, 'namespaced', tts_only=True)
-            self.addCleanup(bridge.close)
-            bridge.start()
+        self.bridge.start()
         self.node.get_publishers_info_by_topic.assert_not_called()
         self.node.create_publisher.assert_not_called()
-        self.node.create_service.assert_called_once_with(self.tts, '/primebuddy/PlayTts', bridge.on_tts)
-
-    def test_asr_typed_final_unique_id_sequence_and_no_fake_confidence(self):
-        self.bridge.start()
-        self.bridge.publish_asr('')
-        self.bridge.publish_asr('打开灯')
-        self.bridge.publish_asr('播放音乐')
-        messages = [call.args[0] for call in self.bridge.publisher.publish.call_args_list]
-        self.assertEqual(len(messages), 2)
-        self.assertTrue(all(isinstance(m, self.asr) and m.is_final for m in messages))
-        self.assertEqual(messages[0].text, '打开灯')
-        self.assertEqual([m.header.sequence for m in messages], [0, 1])
-        self.assertNotEqual(messages[0].event_id, messages[1].event_id)
-        self.assertEqual(messages[0].header.stamp.sec, 123)
-        self.assertEqual(messages[0].confidence, 0.0)
-        self.assertEqual(messages[0].language, '')
-        self.assertEqual(self.node.create_publisher.call_args.args[2].durability, 'volatile')
+        self.node.create_service.assert_called_once_with(self.tts, '/primebuddy/PlayTts', self.bridge.on_tts)
 
     def test_accepted_is_not_completed_and_only_one_request_can_wait(self):
         self.bridge.busy = False
@@ -178,30 +154,24 @@ class BridgeTests(unittest.TestCase):
         self.bridge.available = lambda: False
         self.assertFalse(self.submit().tts_resp.is_success)
 
-    def test_both_modes_refuse_existing_servers_and_asr_publishers(self):
-        for mode, (topic, service) in ENDPOINTS.items():
+    def test_all_modes_refuse_existing_tts_servers(self):
+        for mode, service in ENDPOINTS.items():
             bridge = SdkBridge(self.node, mode)
             self.node.get_node_names_and_namespaces.return_value = [('factory', '/')]
             self.node.get_service_names_and_types_by_node.return_value = [(service, ['aimdk_msgs/srv/PlayTts'])]
             with self.assertRaisesRegex(SetupError, '占用'):
                 bridge.start()
             self.node.create_service.assert_not_called()
-            bridge = SdkBridge(self.node, mode)
-            self.node.get_service_names_and_types_by_node.return_value = []
-            self.node.get_publishers_info_by_topic.return_value = [NS(node_name='factory', node_namespace='/')]
-            with self.assertRaisesRegex(SetupError, '占用'):
-                bridge.start()
-            self.node.get_publishers_info_by_topic.return_value = []
 
-    def test_late_conflict_rejects_request_and_stops_publishing(self):
+    def test_late_conflict_rejects_request_and_stops_accepting_tts(self):
         self.bridge.start()
         self.bridge.busy = False
         self.node.get_node_names_and_namespaces.return_value = [('late', '/')]
         self.node.get_service_names_and_types_by_node.return_value = [(self.bridge.service_name, [])]
         self.assertFalse(self.submit().tts_resp.is_success)
         with self.assertRaises(SetupError):
-            self.bridge.publish_asr('不能重复执行')
-        self.bridge.publisher.publish.assert_not_called()
+            self.bridge.check()
+        self.assertIsNone(self.bridge.pending)
 
     def listening_mic(self):
         mic = CutoffVoiceInput(None, NS(node=self.node))
@@ -249,10 +219,13 @@ class BridgeTests(unittest.TestCase):
         self.node.create_service.side_effect = RuntimeError('failed')
         with self.assertRaises(RuntimeError):
             self.bridge.start()
-        publisher = self.bridge.publisher
         self.bridge.close()
-        self.node.destroy_publisher.assert_called_once_with(publisher)
         self.node.destroy_service.assert_not_called()
+        self.node.create_service.side_effect = None
+        self.bridge.start()
+        self.bridge.close()
+        self.bridge.close()
+        self.node.destroy_service.assert_called_once_with(self.node.create_service.return_value)
 
 
 class Q1BridgeTests(BridgeTests):

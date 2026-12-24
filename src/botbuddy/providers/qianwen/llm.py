@@ -12,12 +12,14 @@ OMNI_MODEL = 'qwen3.8-omni-flash'
 
 
 def audio_message(pcm):
+    """把原厂 PCM 封装为内联 WAV 消息，模型直接接收声音。"""
     data = base64.b64encode(vad_wav(pcm)).decode('ascii')
     return {'role': 'user', 'content': [{'type': 'input_audio', 'input_audio': {
         'data': 'data:audio/wav;base64,' + data, 'format': 'wav'}}]}
 
 
 def request_message(messages, config, tools=None):
+    """按模型和工具模式提交请求，拒绝超大、截断或未结束的响应。"""
     body = {'model': config['model'], 'messages': messages, 'stream': False,
             'temperature': 0, 'max_tokens': 2000}
     if config['model'] == OMNI_MODEL:
@@ -53,6 +55,7 @@ def request_message(messages, config, tools=None):
 
 
 def complete(messages, config):
+    """读取只含 JSON 的模型答复，拒绝额外工具调用。"""
     message = request_message(messages, config)
     if message.get('tool_calls'):
         raise ValueError('模型连接检查不应请求工具调用。')
@@ -60,4 +63,5 @@ def complete(messages, config):
 
 
 def chat(messages, tools, config):
+    """保留工具调用的编号和参数，交给规划器判断下一步。"""
     return request_message(messages, config, tools)

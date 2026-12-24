@@ -1,20 +1,8 @@
-"""模型可提出模糊候选；执行前由代码要求用户确认完整计划。"""
-import re
-
-
-def normalized(text):
-    return re.sub(r'[\s，,。！？!?、的]', '', text)
-
-
-def vocabulary(snapshot):
-    words = []
-    for value in snapshot.values():
-        if value.get('status') == 'success':
-            words.extend(word for word in value.get('vocabulary', []) if isinstance(word, str) and word.strip())
-    return list(dict.fromkeys(words))
+"""把技能预览和槽位要求合并为一次整批确认，避免只确认或执行其中一部分。"""
 
 
 def confirmation_for(plan, registry, text, snapshot, *, dialect=None):
+    """先询问各技能的预览接口，有任一项需要确认就说清整批操作和对象。"""
     questions = []
     for task in plan['tasks']:
         guard = getattr(registry.load(task['skill']), 'confirmation', None) if task['action'] != 'script' else None
@@ -33,12 +21,3 @@ def confirmation_for(plan, registry, text, snapshot, *, dialect=None):
     if dialect == 'yue':
         return '系咪要' + '，同埋'.join(descriptions) + '？请讲“确认”或者“取消”。'
     return '请确认：' + '，并且'.join(descriptions) + '？请说“确认”或“取消”。'
-
-
-def confirmation_answer(text):
-    answer = normalized(text)
-    if answer in {'确认', '是', '是的', '对', '对的', '没错', '是这盏灯', '好', '好的', '嗯', '可以'}:
-        return True
-    if answer in {'取消', '不', '不是', '不对', '不要', '算了'}:
-        return False
-    return None

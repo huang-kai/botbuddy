@@ -17,7 +17,8 @@ botbuddy skill list
 
 - `botbuddy` 是新命令，安装器同时提供 `primebuddy` 兼容入口，两者绑定同一安装目录和锁。shell 中旧的托管 PATH 块会替换为新块，保留其他设置。
 - 环境变量统一为 `BOTBUDDY_HOME`、`BOTBUDDY_RUNTIME`、`BOTBUDDY_LOG_DIR`；旧 `PRIMEBUDDY_*` 仍兼容，新变量优先。技能子进程同时收到新旧 HOME、SKILL_DATA、SKILL_CONFIG 变量。
-- 新技能使用 `cfg/pkg.yaml` 的 `botbuddy` 键；旧 `primebuddy` 键及 Python 导入仍有效。两份键内容冲突时拒绝加载。
+- 本门控分支只提供 `botbuddy` Python 包。开发者请把 `import primebuddy`、`from primebuddy...` 和 `python3 -m primebuddy` 分别迁移到 `import botbuddy`、`from botbuddy...` 和 `python3 -m botbuddy`。在 shell 里运行 `primebuddy` 的脚本可以继续使用。
+- 新技能使用 `cfg/pkg.yaml` 的 `botbuddy` 键。旧 `primebuddy` 配置键仍有效，两份键内容冲突时拒绝加载。
 - 现有 SSH 私钥、授权和日志目录配置继续保留。`--sdk-bridge namespaced` 保留原 `/primebuddy` 通信地址；新客户端可用 `--sdk-bridge botbuddy` 选择 `/botbuddy`。
 - 有未完成升级或运行恢复记录时先恢复，不能删除记录跳过检查。中断后 `botbuddy update --recover` 和 `primebuddy update --recover` 均可使用。
 

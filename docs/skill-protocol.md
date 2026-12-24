@@ -4,7 +4,9 @@
 
 可以复制技能仓库的 [通用模板](https://github.com/huang-kai/primeskills/blob/main/templates/my-skill/SKILL.md)，并参考 [编写指南](https://github.com/huang-kai/primeskills/blob/main/templates/README.md)。目录采用常见的 `SKILL.md` 加可选 `scripts/`、`references/`、`assets/`；已有程序也可以保留自己的 `main.py`、`src/` 结构。
 
-发现技能时，模型只看到名称、简短 `description` 和位置；选中后读取完整正文，再按需读参考资料。摘要简短是为了控制发现成本，正文仍需写清使用步骤、例子、结果校验和失败处理。不要求每个技能实现 `run(context)` 等宿主函数。
+普通 Agent 先看到名称、简短 `description` 和位置，选中后读取完整正文，再按需读参考资料。摘要简短是为了控制发现成本，正文仍需写清使用步骤、例子、结果校验和失败处理。不要求每个技能实现 `run(context)` 等宿主函数。
+
+已有 CLI 动作需要普通话单轮规划时，可在技能中单独增加 `cfg/slots.yaml`。宿主把动作语义和参数说明提供给模型，核对本次清单后再交给原执行器。详见[以易来灯控为例的接入步骤](mandarin-slots.md#给已注册的-skill-加槽位)。没有此文件的技能照常安装和调用。
 
 下面的例子在框架源码目录中操作，技能放在相邻的 `my-skills/hello/`。
 

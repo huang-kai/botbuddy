@@ -26,7 +26,7 @@ stateDiagram-v2
 
 1. **等唤醒。** `botbuddy start` 检查机型、模型连接配置、播放和停止服务、门控服务、话题发布端和资源占用。进入档位 3 后，BotBuddy 不播报开场白。原厂保留采音和唤醒词检测，普通说话不会生成发给模型的请求。
 2. **收一句。** 原厂送来新的 `KwsResult` 才开启档位 7。按 `event_id` 收集 `VadResult` 的起始、持续和结束帧，包含首尾两帧携带的声音。丢失起始、事件不一致或分段异常时丢弃残句。[门控接收代码](../src/botbuddy/integrations/primebot/voice_cutoff.py)
-3. **交给模型。** 暂停 VAD，把 16 kHz 单声道 PCM16 在内存中[封装为 WAV](../src/botbuddy/voice/audio_format.py)。模型直接听录音，回答问题或通过[原有工具](../src/botbuddy/core/planner.py)读取技能、查询上下文、提出任务。框架校验任务和资源，按需请求确认，再调用技能并处理执行结果。
+3. **交给模型。** 暂停 VAD，把 16 kHz 单声道 PCM16 在内存中[封装为 WAV](../src/botbuddy/voice/audio_format.py)。模型直接听录音，可以回答问题，也可以通过[原有工具](../src/botbuddy/core/planner.py)读取技能、查询上下文、提出任务。带有[槽位声明](mandarin-slots.md)的普通话简单指令还可以在首轮提交候选。框架校验任务和资源，按需请求确认，再调用技能并处理执行结果。
 4. **播报和接话。** 回复经 TTS 合成 24 kHz 单声道音频，沿用[原厂媒体播放](../src/botbuddy/integrations/primebot/native_media.py)。播报结束才按剩余时间重新收音。任务或播报期间暂停收音，避免把回声当成下一轮指令。[会话主循环](../src/botbuddy/voice/session.py)
 
 ### 30 秒从哪里算

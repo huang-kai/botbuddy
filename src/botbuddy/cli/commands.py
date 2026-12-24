@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 def dispatch_command(argv=None):
+    """解析命令行和本次语言覆盖，分派到向导、技能管理、模拟或语音会话。"""
     parser = argparse.ArgumentParser(prog='botbuddy', description='BotBuddy：通过独立技能扩展能力的机器人平台',
         epilog='日常使用：botbuddy start；首次配置：botbuddy onboard；查看子命令参数：<命令> --help')
     parser.add_argument('--version', action='version', version='BotBuddy ' + __version__)
@@ -130,6 +131,7 @@ def dispatch_command(argv=None):
 
 
 def manage_skill(args):
+    """沿用技能管理器列出、安装、配置和切换技能状态。"""
     from botbuddy.skills import manager as skills
     from botbuddy.cli.wizard import Wizard
     if args.action == 'list':
@@ -164,6 +166,7 @@ def manage_skill(args):
 
 
 def main():
+    """建立运行日志，把中断和配置失败转换为命令行退出码。"""
     running = sys.argv[1:2] == ['start']
     with ExitStack() as stack:
         try:
