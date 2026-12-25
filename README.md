@@ -1,22 +1,22 @@
 # BotBuddy
 
-BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Buddy 直接理解语音并调用技能。平台负责语音入口、任务调度和进程管理，技能负责自己的业务、配置向导及资源清理。
+BotBuddy 是运行在启元 T1 / Q1 **运控板（SoC 0）** 上的语音技能平台。原厂 Agent 负责唤醒和分句，百炼 Omni 直接听整句 WAV。BotBuddy 校验并调度技能，使用原厂播放器播报回答。技能负责自己的业务、配置向导和资源清理。
 
-常用技能由独立的 `BotSkills` 仓库维护，安装和管理方法见[技能管理](docs/skill-management.md)。
+[架构总览](docs/architecture.md#一句话经过哪些模块) · [收音与接话](docs/audio-flow.md#从启动到退出) · [技能如何执行](docs/architecture.md#skill-如何注册执行和交还语音) · [源码与测试入口](docs/project-structure.md)
 
 **没有安装技能也能直接聊天。** 找不到匹配的技能时，模型会回答能回答的部分。需要查询实时数据或控制设备时，它会说明当前的能力限制。详见[缺少技能时的处理流程](docs/architecture.md#没有合适的技能时机器人怎么回答)。
 
 | 技能 | 功能 |
 | --- | --- |
-| 易来灯控 `yeelight` | 按房间、灯名或全屋开关灯，支持普通话意图和槽位 Beta |
+| 易来灯控 `yeelight` | 按房间、灯名或全屋开关灯。配套声明齐全时可用普通话意图和槽位 Beta |
 | 点歌台 `diangetai` | QQ 音乐登录、搜歌与播放，可配置动作、表情和灯光联动 |
 | 成语接龙 `chengyu-chain` | 现有版本依赖原来的收音方式，暂不支持本分支 |
 
-安装向导默认不选技能，空格可勾选多个，回车后依次进入各技能自己的安装和配置向导；选择 `None` 可跳过技能安装，之后运行 `botbuddy onboard` 可补装。完整包的随包技能以 [release.json](release.json) 中的 `bundled_skills` 为准，其他技能可单独安装。版本变化见 [更新记录](CHANGELOG.md)，本机版本可用 `botbuddy --version` 查看。
+常用技能由独立的 `BotSkills` 仓库维护。向导默认不选技能，有候选项时按空格多选，回车进入各自的向导。**纯框架包首次安装时若没有候选项，第三步会直接跳过。** 随包技能以安装包内 [release.json](release.json) 的 `bundled_skills` 为准，后续也可[单独安装和管理](docs/skill-management.md)。本机版本用 `botbuddy --version` 查看，版本变化见[更新记录](CHANGELOG.md)。
 
 ## 安装前准备
 
-**T1 和 Q1 的语音会话只在运控板（SoC 0）运行。** 登录后先执行 `cat /robot/data/info/soc_index`，输出 `0` 再安装。若为 `1`，请切换到运控板。运控板需要系统 Python 3.10+、原厂 ROS 2、设备随附的消息包及访问百炼的网络。收音和播放都在本机完成，大脑板休眠时仍能等唤醒。详见[安装部署](docs/installation.md)。
+**T1 和 Q1 的语音会话只在运控板（SoC 0）运行。** 登录后先执行 `cat /robot/data/info/soc_index`，输出 `0` 再安装。若为 `1`，请切换到运控板。运控板需要系统 Python 3.10+、原厂 ROS 2、设备随附的消息包及访问百炼的网络。收音和播放都在本机完成，无需大脑板转发音频。详见[安装部署](docs/installation.md)。
 
 **BotBuddy 的语音会话无需安装 FFmpeg。** 百炼直接输出 16 kHz 单声道 PCM16 WAV，运控板按本机路径播放。升级后首次用到某条旧提示语时会重新合成，后续复用新缓存。断网提示音随包提供。独立技能的媒体依赖请查阅各自的安装说明。
 
@@ -45,17 +45,19 @@ BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Bu
 
 ## 在新版 T1 / Q1 上使用语音门控
 
-本分支默认用普通话回答。原厂 Agent 保持运行。启动时把门控设为 `7`，等唤醒时只订阅唤醒词和原厂应答状态。收到唤醒词便订阅 VAD。等机器人说完“在呢”就可以马上提问。BotBuddy 保留原厂首帧的预录音，合并间隔不足 400 毫秒的语音分段，把整句 WAV 交给百炼。播报时丢弃新开始的语句。每个有效分段结束、每次回答播完，都会重新计时。连续 30 秒没有新分段就退订 VAD，等下次唤醒。期间门控保持 `7`，退出时恢复 `63`。
+默认使用普通话。普通对话中门控保持 `7`，BotBuddy 按需订阅原厂的语音分段（VAD）。
+
+1. **唤醒**。启动后只等唤醒和原厂应答通知。听到唤醒词时立即订阅 VAD，等“在呢”说完就可以提问。
+2. **对话**。保留原厂首帧的预录音，合并间隔不足 400 毫秒的分段，把整句 WAV 送给模型。处理和播报时忽略新开始的普通语句。听到回答结束即可追问。
+3. **待机**。有效分段结束或回答播完都会重新计时。连续 30 秒没有新分段就退订 VAD，等下次唤醒。退出程序时请求恢复原厂全开 `63`。
 
 **[普通话意图识别 Beta](docs/mandarin-slots.md)** 随技能的 `cfg/slots.yaml` 默认启用。易来灯控示例需要技能包在 `cfg/pkg.yaml` 的 `botbuddy` 下声明 CLI 适配。简单开关指令可以一轮规划，目标不清先追问。没有声明槽位的技能、其他语言和复杂请求沿用普通 Agent。
-
-开发者可以从[语音处理流程图](docs/architecture.md)开始，再看[关客厅灯的完整时序](docs/mandarin-slots.md#从关客厅灯到听见结果)和[门控状态图](docs/audio-flow.md)。
 
 **先检查[机载接口和门控规则](docs/voice-cutoff.md)。** 门控设置会覆盖全局规则。退出时请求恢复原厂全开并清空规则。设备上若已有自定义规则，请先保留原始配置。
 
 ```bash
 botbuddy onboard             # 配置百炼连接、交互语言与音色、技能
-botbuddy start               # 默认普通话
+botbuddy start               # 使用已保存的语言，未设置时为普通话
 botbuddy start --lang yue    # 退出上一场会话后，临时改用粤语
 ```
 
@@ -123,7 +125,7 @@ botbuddy skill list
 botbuddy start
 ```
 
-BotBuddy 启动后安静等待唤醒。说原厂唤醒词，再问“十七加六等于几？”听听机器人能否用所选音色回答“二十三”。这项测试无需安装技能。若本次回答的日志出现 `TTS_CACHE hit`，说明播放了缓存音频，换道答案不同的题再试。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63`。
+BotBuddy 启动后安静等待唤醒。说原厂唤醒词，再问“十七加六等于几？”听听机器人能否用所选音色回答“二十三”。这项测试无需安装技能。若日志出现 `TTS_CACHE hit`，说明本地已有这条音频。想验证云端合成权限，请换一道答案不同的题。若仍然听不到声音，核对[播放反馈](docs/audio-flow.md#从回复文字到听见回答)。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63`。
 
 如果百炼调用失败，可按[官方错误码](https://help.aliyun.com/zh/model-studio/error-code)排查。更换 Host 或 Key 后，运行 `botbuddy onboard`，在第 1 步选择配置模型服务，再重新启动。
 
@@ -150,10 +152,11 @@ botbuddy update                     # 更新平台，保留兼容的技能版本
 
 | 想了解什么 | 阅读文档 |
 | --- | --- |
-| 平台架构、职责边界、设计原因 | [架构设计](docs/architecture.md) |
+| 运控板、百炼和技能如何分工 | [架构设计](docs/architecture.md) |
+| “关客厅灯”怎样识别目标、追问与确认 | [普通话意图和槽位 Beta](docs/mandarin-slots.md#从关客厅灯到听见结果) |
 | 语音门控、WAV 直传、交互语言与验收 | [原厂门控与百炼](docs/voice-cutoff.md) |
 | 唤醒、30 秒计时、播报和独占技能交接 | [音频流程与设计原因](docs/audio-flow.md) |
-| 代码如何组织、各目录做什么 | [项目结构](docs/project-structure.md) |
+| 各模块源码、运行文件和离线验证命令 | [项目结构](docs/project-structure.md) |
 | 运控板识别、安装位置、启动和退出 | [安装部署](docs/installation.md) |
 | 命令与参数 | [命令参考](docs/commands.md) |
 | 模型、环境变量、配置和日志路径 | [配置说明](docs/configuration.md) |

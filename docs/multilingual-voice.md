@@ -18,32 +18,34 @@
 | 仅本次用阿拉伯语 | `botbuddy start --lang ar` |
 | 仅本次用保加利亚语 | `botbuddy start --lang bg` |
 
-在实际安装 BotBuddy 的板上运行。启动前核对[全局门控条件](voice-cutoff.md)。每次只开一个会话，先说原厂唤醒词。连续 30 秒没有有效语音后，下一句要先唤醒。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63` 并核对恢复结果。
+在 T1 或 Q1 的运控板（SoC 0）上运行。启动前核对[全局门控条件](voice-cutoff.md)。每次只开一个会话，先说原厂唤醒词。连续 30 秒没有有效语音后，下一句要先唤醒。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63` 并核对恢复结果。
 
 ## 一句录音怎样变成回答
 
 普通话可以使用[语音意图和槽位 Beta](mandarin-slots.md)，其他语言沿用普通 Agent。两种方式都直接接收录音。
 
 ```mermaid
-flowchart LR
-    V[原厂 VAD] --> W[16 kHz WAV]
-    W --> M[Omni 按首选语言理解]
-    M -->|回复| T[指定语言的 TTS]
-    M -->|动作| S[技能参数校验与执行]
-    S -->|普通 Agent 需要继续规划| M
-    S -->|普通话单项结果| T
-    S -->|外语模式下的提示或确认| L[纯文本翻译]
-    L --> T
-    T --> P[原厂媒体播放]
+flowchart TD
+    V["原厂分段组成整句 WAV"] --> M["Omni 按所选语言理解"]
+    M -->|普通问答| R["指定语言的回复"]
+    M -->|动作候选| S["宿主校验、确认与执行"]
+    S -->|宿主反馈或确认问句| L["按当前语言准备提示文字"]
+    R --> C["按配置和文案查找本机缓存"]
+    L --> C
+    C -->|命中| P["本机播放 16 kHz WAV"]
+    C -->|未命中| T["百炼按选定音色直接合成"]
+    T -->|校验通过，写入缓存| P
 ```
 
 **听录音。** [Qwen-Omni 文档](https://help.aliyun.com/zh/model-studio/qwen-omni)列出了 `qwen3.8-omni-flash` 的输入范围。BotBuddy 以 `input_audio` 直接提交一整句 WAV。系统指令告诉模型优先按哪种语言理解录音，允许同一句中混用其他语言。
 
-**选技能。** [规划器](../src/botbuddy/core/planner.py)先读取技能说明，再按动作定义填写参数。设备名称应来自技能上下文。模型只能向宿主提交计划，参数校验、确认和执行仍由原框架负责。语音中没有可交给技能的逐字原话，要求核对原话的技能可能会多问一次。
+**选技能。** 普通 Agent 先请求技能说明，再按动作定义填写参数。普通话单项意图可以先提交候选，由[规划器](../src/botbuddy/core/planner.py)在本机读取说明并核查清单。设备名称应来自技能上下文。模型只能向宿主提交计划，参数校验、确认和执行仍由原框架负责。语音中没有可交给技能的逐字原话，要求核对原话的技能可能会多问一次。
 
 **确认与取消。** 有待确认任务时，只用本次新录音判断会话控制。明确确认才能继续，否定和取消会放弃计划。确认工具只接受固定的内部值，各种语言的说法由模型映射。举例来说，保加利亚语可以说“Потвърждавам”或“Отказ”。说了新请求时，按普通语音重新规划，不继承确认权。
 
-**播报。** 模型直接用选定语言回答。[合成配置](../src/botbuddy/providers/qianwen/__init__.py)使用 `qwen-audio-3.1-tts-flash`。普通话省略语言提示，粤语用 `zh-yue`。阿拉伯语和保加利亚语分别使用 Naseem、Zora 专用音色。向导按[百炼音色表](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list#qwen-tts31-voices)中的语言分组读取[随包音色清单](../resource/voice/qwen-audio-3.1-tts-flash.yaml)，无需联网。清单只包含当前模型明确标注语言的系统音色，不查询个人账号音色。
+**播报。** 模型直接用选定语言回答。交互语言决定模型提示，音色决定合成声音。同一语言切换音色后，缓存按新音色分别建立。语音会话只播放 16 kHz 单声道 PCM16 WAV，详见[本机播放流程](audio-flow.md#从回复文字到听见回答)。
+
+[合成配置](../src/botbuddy/providers/qianwen/__init__.py)使用 `qwen-audio-3.1-tts-flash`。普通话省略语言提示，粤语用 `zh-yue`。阿拉伯语和保加利亚语分别使用 Naseem、Zora 专用音色。向导按[百炼音色表](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list#qwen-tts31-voices)中的语言分组读取[随包音色清单](../resource/voice/qwen-audio-3.1-tts-flash.yaml)，无需联网。清单只包含当前模型明确标注语言的系统音色，不查询个人账号音色。
 
 | 语言 | 可选音色数 | 初始音色 |
 | --- | ---: | --- |

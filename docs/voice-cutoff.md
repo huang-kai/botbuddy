@@ -11,33 +11,42 @@
 ```bash
 source ./scripts/install.sh --no-onboard
 botbuddy onboard
-botbuddy start               # 默认普通话
+botbuddy start               # 使用已保存的语言，未设置时为普通话
 # 按 Ctrl+C 退出并确认恢复后，再试粤语
 botbuddy start --lang yue
 ```
 
-首次填写北京地域百炼的 Host 和 Key，接着在“交互语言”选择首选输入语言和固定回复语言，再选择技能。默认普通话。已有凭据时可以跳过模型配置，选“修改交互语言”。`botbuddy onboard --lang yue` 直接保存粤语，或手动修改[配置文件](configuration.md)的 `voice.dialect`。`botbuddy start --lang yue` 只覆盖本次会话。设备缺少必要接口时停止启动，不会重启 Agent 或切换语音模式。
+首次填写北京地域百炼的 Host 和 Key，在第二步选交互语言和音色，最后按需安装技能。默认普通话。已有凭据时可以跳过模型配置，选“修改交互语言或音色”。`botbuddy onboard --lang yue` 跳过语言菜单，选好音色后保存粤语。也可以手动修改[配置文件](configuration.md)的 `voice.dialect`。`botbuddy start --lang yue` 只覆盖本次会话。设备缺少必要接口时停止启动，不会重启 Agent 或切换语音模式。
 
 以粤语为例，先说原厂唤醒词，等机器人应答完再问“今日星期几呀？”，也可以用普通话追问。两句都按粤语合成。启动时不播报开场白，唤醒词本身由原厂引擎决定。按 `Ctrl+C` 退出后检查恢复结果。
 
+## 为什么启动时只写一次门控
+
+一次普通对话只需切换本机 VAD 订阅。下图用连续两次唤醒说明各个接口的先后关系。前一次还在接话期时再次唤醒，会复用已有订阅。图中第二次唤醒发生在超时之后。
+
 ```mermaid
-flowchart TD
-    A[运控板启动 BotBuddy，门控设为 7] --> K[休眠，只等唤醒与应答通知]
-    K -->|唤醒| D[立即订阅 VAD，更新方向]
-    D -->|原厂应答结束，开始 30 秒计时| V[等待用户说话]
-    V -->|再次唤醒| D
-    V -->|连续 30 秒无有效分段| U[退订 VAD，清空本轮对话] --> K
-    V -->|分段完整且方向通过| R[尾帧刷新 30 秒计时]
-    R --> W[合并相邻分段，封装 WAV]
-    W --> Q[百炼 Qwen-Omni]
-    Q -->|需要技能| P[读取 SKILL.md 和校验参数]
-    P -->|通过原有确认流程| S[执行技能]
-    S -->|真实结果| Q
-    Q -->|对话回复| T[按选定音色取得 16 kHz WAV 并在本机播放]
-    T -->|播报结束，重新计时 30 秒| V
-    Q -->|无有效语音，不播报，沿用尾帧时间| V
-    A -.->|程序退出| X[恢复原厂门控 63]
+sequenceDiagram
+    participant A as 原厂语音服务
+    participant H as 运控板 BotBuddy
+    participant P as 本机媒体播放器
+    H->>A: 启动检查通过，写入门控 7 和空规则
+    Note over A,H: 等待唤醒，保留唤醒词和应答状态订阅
+    A-->>H: KwsResult 识别唤醒词
+    H->>H: 立即订阅 vad_result
+    A-->>H: 同一 event_id 的 TtsResult 应答结束
+    A-->>H: VadResult 新首帧、后续帧、尾帧
+    H->>H: 合并分段，调用模型或技能，准备回复
+    H->>P: PlayMediaFile 提交本机 WAV 路径
+    P-->>H: 同一 trace_id 的播放开始和结束
+    H->>H: 恢复接话，重新计时 30 秒
+    Note over A,H: 期间没有新的有效分段
+    H->>H: 退订 vad_result，门控仍为 7
+    A-->>H: 下一次 KwsResult
+    H->>H: 再次订阅 vad_result，等本次应答结束
+    H->>A: 退出时请求门控 63 和空规则
 ```
+
+独占应用可能自行修改全局门控。应用交还并通过清理检查时，宿主会重新写入 7。完整的[接话状态图](audio-flow.md#从启动到退出)和[模型与技能分工](architecture.md#模型怎样选择技能)分别说明超时和任务处理。
 
 ## T1 和 Q1 的接口依据
 
@@ -50,9 +59,20 @@ flowchart TD
 | `/aima/agent/tts_result` | `TtsResult` | 通过 `event_id` 和 `state` 判断本次唤醒的应答是否结束 |
 | `/aima/agent/vad_result` | `VadResult` | 每个分段按 `BOS → CONTINUE → EOS` 收集 `pcm`，格式为 16 kHz 单声道小端 PCM16 |
 
-三个话题均使用 Best Effort、Volatile、深度 10。服务返回须检查响应码与成功状态。公开 SDK 只提供设置接口，没有读取当前截流点和规则的配套服务。写入前要确认没有其他应用依赖自定义规则。
+以上三个话题的订阅均使用 Best Effort、Volatile、深度 10。服务返回须检查响应码与成功状态。公开 SDK 只提供设置接口，没有读取当前截流点和规则的配套服务。写入前要确认没有其他应用依赖自定义规则。
 
 `MASK_VAD=7` 保留原厂采音、唤醒和语音分段，截断后续语义处理和动作执行。`MASK_ALL=63` 和空规则对应出厂全链路。BotBuddy 的休眠指退订 `vad_result`。原厂仍然检测声音，机器人操作系统和麦克风的电源状态不由这个开关控制。
+
+### 本机媒体接口
+
+| 接口 | 用途 |
+| --- | --- |
+| `/aimdk_5Fmsgs/srv/PlayMediaFile` | 提交运控板上的 16 kHz 单声道 PCM16 WAV 绝对路径 |
+| `/interaction/tts_status` | 按 `trace_id` 核对 BotBuddy 本次播放是否开始、正常结束 |
+| `/aimdk_5Fmsgs/srv/StopTtsTraceId` | 在取消或异常清理时停止本次尚未结束的播放 |
+| `/botbuddy/PlayTts` | BotBuddy 默认向其他程序提供的文字播报入口，可用 `--sdk-bridge off` 关闭 |
+
+启动时先检查播放与停止服务，再写入门控。首次播报时才创建播放节点和状态订阅。排查“能听见在呢，却听不见回答”时，分别核对[两种播报结束信号](audio-flow.md#两种播报结束信号)。
 
 ### 一句话的起止和超时
 
@@ -76,7 +96,12 @@ flowchart TD
 | `VOICE_DIRECTION wake_deg=235 mode=1 locked=True` | 示例角度为 235°，本次唤醒取得稳定参照。`locked=False` 时本轮按普通方式收音，旧参照已丢弃 |
 | `VOICE_DIRECTION ignored similarity=...` | 当前分段与唤醒方向明显不同，已丢弃。数值是时差向量相似度，不是角度 |
 | `VOICE_WAKE_REPLY_TIMEOUT` | 状态 0 表示没有匹配的播报事件，1 表示收到了开始但没收到结束 |
+| `VOICE_WINDOW_OPEN` | 可以接收新的语音分段，查看剩余的接话时间 |
 | `VOICE_UTTERANCE segments=2 audio_ms=1800` | 两段合为一句，共 1.8 秒音频。这里只记录段数和时长 |
+| `VOICE_PROCESSING`、`PLAN_READY_SECONDS` | 前者表示开始本轮处理，后者是得到候选计划或回复的时间，不含后续执行和播放 |
+| `VOICE_CONFIRMATION_PENDING` | 已播报确认问题，等待新的录音对本批动作授权 |
+| `SKILL_FALLBACK` | 模型指定了不可用的技能，本批不执行，转入[无工具回答](architecture.md#没有合适的技能时机器人怎么回答) |
+| `TTS_CACHE hit`、`TTS_CACHE miss` | 看回复是否需要合成。若缺少声音，继续核对[原厂播放反馈](audio-flow.md#从回复文字到听见回答) |
 | `TURN_ERROR ValueError` | 后面是抛错函数、行号和经过脱敏、截长的错误原因 |
 | `VOICE_VAD unsubscribed` | 已退订语音分段，独占交接和退出也会释放订阅 |
 | `VOICE_WAITING_FOR_NATIVE_LISTENING` | 等待下一次唤醒。启动时没有 VAD 订阅，所以无需先退订 |
@@ -143,6 +168,8 @@ bash scripts/test.sh
 
 ### 本分支的验证记录
 
+[当前运控板版本验收记录](release-validation.md)覆盖本机播放、16 kHz 缓存和移除重采样后的离线回归。下列数据分阶段保留，早期板卡上的观测和合成信号实验各有适用范围。
+
 2026-12-23 使用 Python 3.12 运行 `bash scripts/test.sh`。代码提交 `5085af1` 的 BotBuddy 测试共 545 项通过。已移除专测旧模式切换、重启和旧音频话题的用例。本次覆盖两套 SDK 的定义、普通话默认值、粤语请求、静默超时、独占交接、技能调用、待确认任务过期，以及退出与恢复失败。
 
 - 收到取消信号时仍发送一次 `mask=63, rules=[]`。原厂拒绝全开时向调用者报告失败。告别语合成失败不会重新收音。
@@ -157,13 +184,17 @@ bash scripts/test.sh
 
 ## 真机验收
 
-分别记录 T1、Q1 的机型、固件、原厂 Agent 进程号和接口检查结果。先在没有其他门控应用的设备上核对下面四项。命令只检查接口，不会录音、切换门控或运行技能。
+分别记录 T1、Q1 的机型、固件、原厂 Agent 进程号和接口检查结果。登录运控板，在没有其他门控应用运行时核对板号、输入和播放接口。以下命令只读，不会录音、切换门控或运行技能。
 
 ```bash
+cat /robot/data/info/soc_index  # 应为 0
 ros2 service type /aima/agent/speech/cutoff
 ros2 topic info -v /aima/agent/kws_result
 ros2 topic info -v /aima/agent/tts_result
 ros2 topic info -v /aima/agent/vad_result
+ros2 service type /aimdk_5Fmsgs/srv/PlayMediaFile
+ros2 service type /aimdk_5Fmsgs/srv/StopTtsTraceId
+ros2 topic info -v /interaction/tts_status
 ```
 
 确认服务类型为 `aimdk_msgs/srv/SetVoiceCutoff`，核对 `KwsResult`、`TtsResult` 和 `VadResult` 发布端。三种消息定义都需要安装。若只有 `TtsResult` 发布端缺失，唤醒会按上面的超时规则开放收音。还要确认机载标准消息包提供现有播放路径需要的 `PlayMediaFile`、`StopTtsTraceId` 和 `TtsStatus`。启用 SDK 播报入口时还需要 `PlayTts` 和 `CommonState`。公开语音门控定义不能证明这些机载媒体接口都已部署。不要用下载的 SDK 覆盖机载包。
@@ -173,6 +204,7 @@ ros2 topic info -v /aima/agent/vad_result
 | 启动后不说唤醒词，直接说普通业务句 | 不提交语音请求，不执行技能 |
 | 说原厂唤醒词，等应答结束再问“今日星期几” | 接收完整一段，只有 BotBuddy 给出业务答复，检查首字和尾音 |
 | 唤醒后先保持安静 | 原厂应答本身不产生 `VOICE_UTTERANCE` |
+| 已确认大脑板处于休眠时，在运控板观察唤醒和问答 | 记录板卡状态、`VOICE_WINDOW_OPEN`、`VOICE_UTTERANCE` 和实际听到的回复。若唤醒时大脑板也醒来，单独记录，不能据此证明其一直休眠 |
 | 问句中短暂停顿 | 若原厂送出相隔不足 400 毫秒的多段，日志应有一次 `VOICE_UTTERANCE`，段数与输入相符 |
 | 收音中再说唤醒词 | 废弃未提交的声音，只接收新应答之后的问题 |
 | 开启定向，看到 `ready` 后甲唤醒，乙从另一侧插话，再由乙在 30 秒内唤醒 | 两次分别检查 `wake_deg` 和 `locked`，方向稳定时先过滤乙的插话，重新唤醒后过滤甲的插话。关闭开关重启后，两侧均可接话 |

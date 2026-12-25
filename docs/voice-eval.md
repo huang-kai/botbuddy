@@ -51,7 +51,7 @@
 
 ## 复核或重跑
 
-在 BotBuddy 源码根目录运行。只复核[最后一轮记录](../tests/voice_eval/2026-12-23.jsonl)时无需密钥或网络。样本定义见[指令清单](../tests/voice_eval/cases.json)，每行依次为编号、意图、粤语、阿拉伯语和保加利亚语。记录中的 `sha256` 为封装 WAV 前的 PCM 采样摘要。
+评测脚本和样本定义随 Git 源码维护，框架安装包不含 `tests/`。在 BotBuddy 源码根目录运行下面的命令。用本地文件复核[最后一轮记录](https://github.com/huang-kai/botbuddy/blob/87143cc6dc89fa8d85b637838fc339780b147ae7/tests/voice_eval/2026-12-23.jsonl)时无需密钥或网络。样本定义见[指令清单](https://github.com/huang-kai/botbuddy/blob/87143cc6dc89fa8d85b637838fc339780b147ae7/tests/voice_eval/cases.json)，每行依次为编号、意图、粤语、阿拉伯语和保加利亚语。记录中的 `sha256` 为封装 WAV 前的 PCM 采样摘要。
 
 ```bash
 PYTHONPATH=src python3 tests/voice_eval/summarize.py tests/voice_eval/2026-12-23.jsonl

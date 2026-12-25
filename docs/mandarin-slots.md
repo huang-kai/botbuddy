@@ -2,14 +2,22 @@
 
 说“关客厅灯”时，普通 Agent 先读取灯控说明和真实清单，再让模型填写开关、房间与设备。对一项简单开关操作，第二次请求往往只为补这几个字段。Beta 把已注册的动作和槽位说明放进普通话首轮工具目录。模型听完一段 WAV 就能给出开关和目标，宿主在本地验证。
 
-当前配套示例是 BotSkills 分支 `feat/voice-cutoff-omni` 中的 `yeelight/cfg/slots.yaml`。灯控技能仍需正常安装、配置、启用并通过原有检查。
+本文用易来灯控说明如何给现有动作增加槽位。运行条件取决于**运控板上实际安装的技能包**。同名技能的不同版本可能只提供常规动作。先核对 [Skill 的注册与执行流程](architecture.md#skill-如何注册执行和交还语音)，再检查下面两个文件。
 
 ## 使用和关闭
 
 - 默认语言为普通话。已有其他语言配置时，运行 `botbuddy start --lang zh` 只对本次生效。启用 Beta 不需要另设全局开关。
 - 只有已注册且声明了有效 `cfg/slots.yaml` 的 Skill 才提供首轮意图。文件中 `enabled` 省略或为 `true` 时启用，设为 `false` 时只关闭这个 Skill 的 Beta，原 Skill 仍可使用。文件缺失沿用原 Agent，文件不兼容时记录警告并回退。替换技能包后重新启动 BotBuddy。
 - 其他语言、文本指令和没有声明槽位的 Skill 保持常规入口。等待确认时仅开放 `voice_control`，历史记录和技能说明都不能确认计划。脚本与独占交互应用没有 Beta 入口。
-- 易来灯控示例需要技能包在 `cfg/pkg.yaml` 的 `botbuddy` 下声明 CLI 适配，并单独提供 `cfg/slots.yaml`。只升级框架不会给已安装的技能补上这两项。注册、安装、启用、禁用和卸载方式保持不变。
+
+用 `botbuddy skill list` 找到易来实际安装目录。以下路径从该技能的根目录算起，和宿主的 `~/.botbuddy/cfg/` 分开。
+
+| 技能包文件 | 本例需要的内容 |
+| --- | --- |
+| `cfg/pkg.yaml` | `botbuddy.cli` 注册 `set_power` 动作、参数定义、只读 `context`、预览与预检命令 |
+| `cfg/slots.yaml` | `intents.set_power` 为同一动作提供槽位语义、约束和追问。字段须和已注册参数一致 |
+
+只升级框架不会补齐这两份技能声明。`botbuddy skill catalog` 可检查普通目录是否有易来，意图工具只在普通话语音首轮加入。测试时先检查上表，再查看有无 `cfg/slots.yaml 无效` 的警告。
 
 ## 意图和槽位分别是什么
 
@@ -50,7 +58,7 @@ sequenceDiagram
         alt 用户单独明确确认
             H->>S: check-power 预检，成功后调用 set-power
             S-->>H: 返回实际结果和能核实的设备状态
-            H-->>U: 按技能反馈播报，结束本次操作
+            H-->>U: 播报真实结果，不再请模型规划后续动作
         else 取消或回答含糊
             H-->>U: 取消整批任务
         end
@@ -77,11 +85,11 @@ sequenceDiagram
 1. 在 `botbuddy skill list` 中确认技能已配置并启用。先按[技能协议](skill-protocol.md)声明现有动作、参数、资源和可选的只读 `context`。选择能一次说清、能在本地判断参数是否合法的普通动作。脚本、独占交互和多步业务继续走 Agent。
 2. 在技能源码的 `cfg/` 下新增 `slots.yaml`，与 `pkg.yaml` 同级。动作名和参数名必须逐项对应。类型、枚举、默认值、命令和权限继续来自注册表。不要把家庭名称、真实清单或凭据写进槽位说明，这些说明会发送给模型。
 3. 针对不同范围分别写约束和追问。涉及设备选择时，先检查 `context` 实际返回的字段。房间可以用字符串列表，灯具要用包含名称和房间的对象列表。
-4. 重新打包并按原方式安装，启动 `botbuddy start --lang zh`。向导只在随包版本更高时提示更新，已有同版本会进入重新配置。测试同版本修改时，请核对实际安装目录的 `cfg/slots.yaml`，需要替换时按[技能管理](skill-management.md)使用 `--replace`。`botbuddy skill catalog` 显示的是原技能目录，意图工具只在普通话语音首轮临时加入。
+4. 重新打包并按原方式安装，启动 `botbuddy start --lang zh`。向导只在随包版本更高时提示更新，已有同版本会进入重新配置。测试同版本修改时，请核对实际安装目录的 `cfg/slots.yaml`，需要替换时按[技能管理](skill-management.md)使用 `--replace`。
 
 ## 文件格式
 
-下面的示例只展示一个房间范围。易来包内还包含单灯和全屋规则。
+下面的示例只允许按房间操作。要支持单灯或全屋，需在同一动作下另列相应的约束。
 
 ```yaml
 version: 1
@@ -175,4 +183,4 @@ PYTHONPATH=src:tests python3 -B -m unittest test_voice_slots test_voice_cutoff
 
 从两个本地 RPK 中加载代码，沿用模拟设备清单，离线回放定版和独立验收中的 18 条明确灯控。18 条均由易来预览返回确认问题。预览会直接确认动作和目标，例如“请确认，关闭厨房灯？请说确认或取消”。另测关闭槽位开关后，原有 `set_power` 仍在注册表中。
 
-[逐条记录与音频摘要](../tests/voice_eval/2026-12-24-zh-beta.jsonl) · [普通话回归用例](../tests/test_voice_slots.py) · [语音门控](voice-cutoff.md)
+[逐条记录与音频摘要](https://github.com/huang-kai/botbuddy/blob/87143cc6dc89fa8d85b637838fc339780b147ae7/tests/voice_eval/2026-12-24-zh-beta.jsonl) · [普通话回归用例](https://github.com/huang-kai/botbuddy/blob/87143cc6dc89fa8d85b637838fc339780b147ae7/tests/test_voice_slots.py) · [语音门控](voice-cutoff.md)

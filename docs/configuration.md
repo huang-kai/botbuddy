@@ -12,7 +12,7 @@
 ├── LICENSE                  MIT 开源协议
 ├── requirements.txt         框架 Python 依赖
 ├── bin/                     botbuddy 命令和终端环境脚本
-├── src/botbuddy/           框架代码
+├── src/botbuddy/            框架代码
 ├── cfg/
 │   ├── config.yaml          语言、播报音色、模型、运行目录和日志设置
 │   ├── providers.yaml       模型服务的 Host、Key 和云端目录快照
@@ -21,7 +21,8 @@
 │   └── skills/<name>/       每个技能的业务配置
 ├── skills/<name>/           每个技能的代码、资源和依赖
 ├── data/<name>/             每个技能的私有数据，例如 QQ 登录态
-├── runtime/                 会话锁、恢复记录和语音缓存
+├── runtime/                 会话锁与恢复记录
+│   └── tts-cache/           仅缓存合成的播报 WAV
 ├── resource/                静态资源及可选的随包技能
 ├── _deps/                   框架需要额外安装的 Python 依赖
 └── scripts/                 安装和开发脚本
@@ -35,13 +36,13 @@
 | --- | --- |
 | 交互语言、分语言音色、定向收音、语音缓存、文本模型、日志设置 | `~/.botbuddy/cfg/config.yaml` |
 | 模型服务的 API Host、API Key、云端目录快照 | `~/.botbuddy/cfg/providers.yaml` |
-| 某个技能的业务设置 | `~/.botbuddy/cfg/skills/<name>/config.yaml`，也可运行 `skill configure` |
+| 某个技能的业务设置 | `~/.botbuddy/cfg/skills/<name>/config.yaml`，也可运行 `botbuddy skill configure <name>` |
 
 ## 门控和交互语言
 
 `botbuddy start` 在运控板上读取本机的 `voice` 和百炼连接配置。语音会话使用 `qwen3.8-omni-flash` 理解录音，使用 `qwen-audio-3.1-tts-flash` 合成 16 kHz WAV。顶层的 `tts.model` 用于独立合成等入口，修改它不会切换对话音色。语音缓存只接受 16 kHz 单声道 PCM16 WAV。旧缓存按需重建，详见[回复和播放流程](audio-flow.md#从回复文字到听见回答)。
 
-语音门控默认开启。第一次运行 `botbuddy onboard` 时，第二步默认选中普通话和龙安灵心。以后可以跳过模型服务配置，选择“修改交互语言或音色”，无需重填密钥。
+`botbuddy start` 在启动检查通过后接管语音门控。第一次运行 `botbuddy onboard` 时，第二步默认选中普通话和龙安灵心。以后可以跳过模型服务配置，选择“修改交互语言或音色”，无需重填密钥。
 
 例如，使用 `botbuddy onboard --lang yue` 选许南川播报粤语，配置文件里会有下面的设置。手工编辑时把字段合并到现有的 `voice` 下。
 
@@ -58,7 +59,13 @@ voice:
 - `voice.tts_voices` 只保存手动更改的音色，键为[语言代码](voice-cutoff.md)，值为对应的[系统音色 ID](../resource/voice/qwen-audio-3.1-tts-flash.yaml)。在菜单选回“默认”就会清除该语言的覆盖值。填写了不兼容的 ID 时，启动会提示重新选择。
 - `botbuddy start --lang zh` 仅本次切换到普通话，使用普通话自己的音色。下一次直接启动仍用粤语和许南川。`botbuddy tts warmup` 也使用已保存的语言和对应音色。
 
-语音会话使用 `qwen3.8-omni-flash` 和 `qwen-audio-3.1-tts-flash`。向导只在本地校验百炼地址、密钥格式与音色，不请求云端试听。
+向导只在本地校验百炼地址、密钥格式与音色，不请求云端试听。
+
+## 播报缓存与运行目录
+
+- `voice.speech_cache_entries` 默认是 `128`，单位为条。写入新文件后按最近使用时间淘汰旧文件。缓存键包含提供方、模型、接口、音色、合成语言提示、格式版本及文案。换音色或升级格式后，第一次用到同一句话可能再次产生合成费用。
+- 默认目录是 `~/.botbuddy/runtime/tts-cache/`。手动运行 `botbuddy tts warmup` 可以用已保存的语言和音色预生成常用提示语，不接管门控或播放音频。[随包断网提示音](../resource/voice/README.md)独立存放，无须预热。
+- `BOTBUDDY_HOME` 指定安装数据目录。`BOTBUDDY_RUNTIME` 可覆盖 `runtime.directory`，相对路径以数据目录为基准。`BOTBUDDY_LOG_DIR` 可覆盖 `logging.directory`。切换目录前先退出会话，避免运行记录分散到不同路径。
 
 ## 百炼连接示例
 

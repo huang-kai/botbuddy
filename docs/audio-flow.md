@@ -6,34 +6,44 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Waiting: 取得音频锁，设置门控 7
-    Waiting --> Waking: 收到唤醒词，立即订阅 VAD
-    Waking --> Listening: 本次应答结束，或未收到任何应答事件且已等 1.5 秒
-    Waking --> Waiting: 应答开始后一直没有结束，距唤醒已满 30 秒
-    Listening --> Waking: 再次唤醒，丢弃旧片段
-    Listening --> Waiting: 连续 30 秒无有效分段，退订 VAD
-    Listening --> Processing: 收齐一整句且没有紧接的下一段
-    Processing --> Listening: 最后一段播完，重新计时 30 秒
-    Processing --> Waking: 收到新的唤醒词，旧回调失效
-    Processing --> Waiting: 长任务无新播报且已经超时
-    Waiting --> Restore: 退出
-    Waking --> Restore: 退出
-    Listening --> Restore: 退出
-    Processing --> Restore: 退出
-    Restore --> [*]: 全开请求成功
-    state "休眠 · 不订阅 VAD · 7" as Waiting
-    state "等原厂应答 · 7" as Waking
-    state "收 VAD · 7" as Listening
-    state "处理和播放 · 7" as Processing
-    state "恢复原厂全开 · 63" as Restore
+    [*] --> Session: 启动检查通过，写入 7
+    state "会话运行中 · 门控 7" as Session {
+        [*] --> Waiting
+        Waiting --> Waking: 唤醒，订阅 VAD
+        Waking --> Listening: 原厂应答结束
+        Waking --> Waiting: 唤醒满 30 秒仍在应答
+        Listening --> Waiting: 静默 30 秒，退订
+        Listening --> Processing: 拼好整句
+        Processing --> Listening: 答完，重新计时
+        Processing --> Waking: 再次唤醒
+        Processing --> Waiting: 长任务结束时已超时
+        state "待机 · 不订阅 VAD" as Waiting
+        state "等原厂应答" as Waking
+        state "接话" as Listening
+        state "处理和播放" as Processing
+    }
+    Session --> [*]: 退出，请求恢复全开 63
 ```
 
-上图的数字是全局 `mask`。每次调用都传 `rules=[]`，会替换设备已有规则。接口没有配套的规则读取服务，退出时恢复原厂全开，不能自动还原自定义规则。第一次设置被明确拒绝时，BotBuddy 不会再发全开请求。
+上图展示宿主运行中的主要状态。待机时 BotBuddy 退订语音分段，运控板上的原厂唤醒服务继续运行。接话中再次唤醒也会回到“等原厂应答”。如果完全没收到原厂应答事件，等 1.5 秒后开放接话。如果收到了开始却没收到结束，从唤醒算满 30 秒退回待机。独占应用会暂时接手语音，见[技能交接](#技能交接)。
 
-1. **等唤醒。** `botbuddy start` 检查机型、模型连接配置、播放和停止服务、门控服务、话题发布端和资源占用。启动时一次设置门控 7。语音输入只订阅唤醒词和原厂应答事件。休眠时 BotBuddy 没有 VAD 订阅，也不会把环境声发给模型。原厂仍然运行，唤醒词始终有效。
+普通对话期间全局门控保持 `mask=7`。每次调用都传 `rules=[]`，会替换设备已有规则。接口没有配套的规则读取服务，从任何状态退出都请求原厂全开 `mask=63`，不能自动还原自定义规则。第一次设置被明确拒绝时，BotBuddy 不会再发全开请求。
+
+1. **等唤醒。** `botbuddy start` 在运控板检查机型、本机模型配置、资源占用、播放和停止服务、门控服务以及唤醒和 VAD 发布端。启动时一次设置门控 7。语音输入只订阅唤醒词和原厂应答事件。休眠时 BotBuddy 没有 VAD 订阅，也不会把环境声发给模型。原厂仍然运行，唤醒词始终有效。
 2. **唤醒后立即订阅。** 建立订阅需要时间，订阅前已发布的音频不会重放。趁机器人回答“在呢”时完成订阅，用户就能在应答结束后马上提问。[接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)用 `event_id` 匹配原厂应答。播报中开始的分段整段丢弃，即使尾帧迟到也不会补收。应答结束后立即允许新的首帧，保留原厂附带的预录音。实机看到过 380 毫秒的首帧，时长会变，程序不截掉固定毫秒数，也不另建音频预录缓冲。
 3. **拼好一句再交给模型。** 原厂可能把一句话分成几段。Buddy 等 400 毫秒，看有没有下一段紧跟上来，再把 16 kHz 单声道 PCM16 [封装为 WAV](../src/botbuddy/voice/audio_format.py)。模型可以回答问题，也可以通过[原有工具](../src/botbuddy/core/planner.py)读取技能、查询上下文、提出任务。[普通话槽位](mandarin-slots.md)、技能校验和确认流程保持不变。
 4. **播报和接话。** 调用模型、执行普通技能和[播放回复](../src/botbuddy/integrations/primebot/native_media.py)时全程保持 7，宿主丢弃新来的普通分段。多段回复只在最后一段播完时开放接话。新的唤醒事件仍能接管，未提交的语音、旧对话和待确认计划会失效，已经执行的动作不会撤销。[会话主循环](../src/botbuddy/voice/session.py)
+
+### 两种播报结束信号
+
+机器人先说“在呢”，稍后又说“十五”。两次都要在话音刚落时接话，判断依据却不同。
+
+| 谁在说话 | 看哪个事件 | 何时接收下一句 |
+| --- | --- | --- |
+| 原厂唤醒应答 | `/aima/agent/tts_result` 的 `TtsResult`，按唤醒的 `event_id` 匹配 | 本次应答结束、中断或失败，接收其后的新首帧。完全没收到事件时按[应答超时规则](voice-cutoff.md#一句话的起止和超时)处理 |
+| BotBuddy 播报 | `/interaction/tts_status` 的 `TtsStatus`，按每段播放自己的 `trace_id` 匹配 | 确认最后一段自然播完且仍属当前会话，才调用接话回调。执行中的技能反馈只刷新期限 |
+
+同一窗口里再说唤醒词时，[接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)会递增本地会话编号 `generation`。排队中的旧分段和旧播报回调即使迟到，也不能打开新窗口。已经发给设备的动作仍要按真实结果处理。
 
 ### 从回复文字到听见回答
 
@@ -41,22 +51,25 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TD
-    Text["回复文字"] --> Hit{"本机有有效缓存吗"}
-    Hit -->|有| Check["读取 WAV 文件头并校验音频"]
-    Hit -->|无| Cloud["百炼按选定音色合成 16 kHz WAV"]
-    Cloud --> Save["校验并保存到本机缓存"] --> Check
-    Offline["随包断网提示音"] --> Check
-    Check -->|16 kHz 单声道 PCM16| Local["原厂播放器直接读取本地 WAV"]
-    Check -->|格式或内容异常| Reject["报告错误，不提交播放"]
-    Local --> Status["按 trace_id 匹配开始和结束反馈"]
-    Status -->|确认最后一段播完| Listen["立即恢复接话，重新计时 30 秒"]
+    Text["每段回复最多 90 字"] --> Hit{"有有效缓存吗"}
+    Hit -->|命中| Path["取得本机 WAV 路径"]
+    Hit -->|未命中| Cloud["百炼直出 16 kHz WAV"]
+    Cloud -->|格式、帧数和时长通过校验| Save["写入本机缓存"]
+    Save --> Path
+    Offline["随包断网提示音"] --> Path
+    Path --> Play["校验并提交 PlayMediaFile"]
+    Play --> Status{"本次播放正常结束吗"}
+    Status -->|是| Done["最后一段播完才恢复接话"]
+    Status -->|失败或超时| Stop["按本次 trace 清理并报错"]
 ```
 
 已核对的 T1 固件在 `PlayMediaFileRequest.msg` 中约定 16 kHz 单声道，暂不支持用 `sample_rate` 切换播放采样率。因此[百炼合成请求](../src/botbuddy/providers/qianwen/protocols.py)在 `input` 中设置 `"format": "wav"` 和 `"sample_rate": 16000`，详见[百炼 HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-http-api)。宿主直接提交本机 WAV 文件路径。断网提示音也已按相同格式随包提供。播放时无需重采样或创建临时音频文件。
 
 新版更换了缓存键。升级时不批量合成语音。第一次用到某句提示语时才向百炼请求，随后复用新缓存。旧文件按最近使用时间随容量上限淘汰。若合成服务返回 24 kHz 或损坏的音频，宿主不会将其写入播放缓存。独立合成工具仍可导出其模型支持的原始 WAV。
 
-[宿主播放器](../src/botbuddy/voice/audio.py)只接收本地单声道 PCM16 WAV。音频锁保证前一条播报清理完再播下一条。原厂服务受理请求之后，[媒体客户端](../src/botbuddy/integrations/primebot/native_media.py)还要核对同一个 `trace_id` 的开始、结束和实际播放时长。缺少结束反馈时，不把它当作正常播完。播放期间主会话继续处理唤醒事件，新的唤醒会让旧回复的接话回调失效。
+[宿主播放器](../src/botbuddy/voice/audio.py)在第一次播报时创建独立的本机播放节点，后续串行复用。主会话节点继续处理唤醒等事件。[媒体客户端](../src/botbuddy/integrations/primebot/native_media.py)先等播放状态发布端匹配，再把文件的绝对路径交给 `PlayMediaFile`。原厂服务受理后，客户端仍要核对播放开始、结束和实播时长。异常清理只针对本次 `trace_id`，结果不明时不重复提交。
+
+**日志出现 `TTS_CACHE hit` 却没听到声音时**，优先查看同一轮的 `AUDIO_ERROR` 和 `MEDIA_FAILURE`。前者包含订阅未匹配、请求失败或迟迟不见开始和结束等原因，后者会列出收到的状态、预期时长和实播时长。缓存命中只说明本机找到了有效文件。播放状态也无法替代现场试听。
 
 这条路径只处理宿主提示音。点歌等技能仍使用自己的媒体播放能力，向宿主申请扬声器资源的方式不变。
 
@@ -64,9 +77,9 @@ flowchart TD
 
 假设第 0 秒唤醒，第 1 秒原厂应答结束，接话期限先设到第 31 秒。第 12 秒收到完整的 VAD 尾帧，期限延到第 42 秒。第 20 秒播完回答，期限再延到第 50 秒。如果一直没有新分段，第 50 秒就退订 VAD，等待下一次唤醒。以上过程不用切换门控。
 
-每个通过校验的分段都会刷新计时。即便模型判断“无有效语音”而没有播报，也从该段结束时算起。原厂持续把环境声识别为分段时，窗口就可能一直保持开启。播放期间丢弃的分段、方向不符的语音和残缺帧不会续时。截止前开始的一句允许在单句时限内说完。
+接话时，每个通过校验的分段都会刷新计时。即便模型判断“无有效语音”而没有播报，也从该段结束时算起。原厂持续把环境声识别为分段时，窗口就可能一直保持开启。播放期间丢弃的分段、方向不符的语音和残缺帧不会续时。截止前开始的一句允许在单句时限内说完。
 
-若长任务结束时，距用户说完或最近一次宿主播报已经超过 30 秒，Buddy 安静等唤醒，不再追加提问。超时清除待确认任务和对话记录。下次唤醒后说“确认”不会执行上次的计划。
+执行任务时，30 秒到期不会打断正在运行的技能。任务结束时若距用户说完或最近一次宿主播报已经超过 30 秒，Buddy 安静等唤醒，不再追加提问。超时清除待确认任务和对话记录。下次唤醒后说“确认”不会执行上次的计划。
 
 ### 定向收音 Beta
 
@@ -92,7 +105,7 @@ flowchart TD
 | `--sdk-bridge native` | `/aimdk_5Fmsgs/srv/PlayTts`，同名服务冲突会报错 |
 | `--sdk-bridge off` | 不提供 |
 
-桥接只在宿主空闲时接单，服务响应表示请求已接受。播放期间暂停收音。原先在等唤醒的设备播完仍等唤醒。详见[桥接实现](../src/botbuddy/integrations/primebot/sdk_bridge.py)。
+桥接只在宿主空闲时接收文字，服务响应表示请求已接受。主循环使用当前音色和同一套 16 kHz 缓存与播放器，不经过语音规划。播放期间忽略普通分段。原先在等唤醒的设备播完仍等唤醒，处于接话窗口时则在播完后重新计时。详见[桥接实现](../src/botbuddy/integrations/primebot/sdk_bridge.py)。
 
 ## 检查恢复
 
