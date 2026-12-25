@@ -18,13 +18,15 @@ botbuddy start --lang yue
 
 首次填写北京地域百炼的 Host 和 Key，接着在“交互语言”选择首选输入语言和固定回复语言，再选择技能。默认普通话。已有凭据时可以跳过模型配置，选“修改交互语言”。`botbuddy onboard --lang yue` 直接保存粤语，或手动修改[配置文件](configuration.md)的 `voice.dialect`。`botbuddy start --lang yue` 只覆盖本次会话。设备缺少必要接口时停止启动，不会重启 Agent 或切换语音模式。
 
-以粤语为例，先说原厂唤醒词，再问“今日星期几呀？”，也可以用普通话追问。两句都按粤语合成。启动时不播报开场白，唤醒词本身由原厂引擎决定。按 `Ctrl+C` 退出后检查恢复结果。
+以粤语为例，先说原厂唤醒词，等机器人应答完再问“今日星期几呀？”，也可以用普通话追问。两句都按粤语合成。启动时不播报开场白，唤醒词本身由原厂引擎决定。按 `Ctrl+C` 退出后检查恢复结果。
 
 ```mermaid
 flowchart TD
-    K[等待原厂唤醒词] -->|KwsResult| V[接收原厂 VAD 分段]
+    K[等待原厂唤醒词] -->|KwsResult| D[等待对应的原厂唤醒应答]
+    D -->|应答结束或等待超时| V[接收原厂 VAD 分段]
+    V -->|重新唤醒，丢弃旧片段| D
     V -->|静默 30 秒| K
-    V -->|完整语句| W[暂停 VAD 并在内存封装 WAV]
+    V -->|合并相邻分段后提交一次| W[暂停 VAD 并在内存封装 WAV]
     W --> Q[百炼 Qwen-Omni]
     Q -->|需要技能| P[读取 SKILL.md 和校验参数]
     P -->|通过原有确认流程| S[执行技能]
@@ -36,24 +38,36 @@ flowchart TD
 
 ## T1 和 Q1 的接口依据
 
-核对了 [T1 v1.2.2.8](https://github.com/QyroTech/qyro-t1-sdk/tree/6f2e062cb12b73e1db2ce0fad2ec522b1618a001/aimdk_msgs/agent) 与 [Q1 v1.2.2.7](https://github.com/QyroTech/qyro-q1-sdk/tree/566bb40edeae259e48b23316a856911010439051/aimdk_msgs/agent)。下列三个接口的定义在这两个提交中一致。机载固件需要单独核对。
+核对了 [T1 v1.2.2.8](https://github.com/QyroTech/qyro-t1-sdk/tree/6f2e062cb12b73e1db2ce0fad2ec522b1618a001/aimdk_msgs/agent) 与 [Q1 v1.2.2.7](https://github.com/QyroTech/qyro-q1-sdk/tree/566bb40edeae259e48b23316a856911010439051/aimdk_msgs/agent)。下列四个接口的字段和常量在这两个提交中一致。机载固件需要单独核对。
 
 | 接口 | 消息或服务 | 用法 |
 | --- | --- | --- |
 | `/aima/agent/speech/cutoff` | `SetVoiceCutoff` | 全局设置，写入时同时替换 `mask` 和整张 `rules` 表 |
 | `/aima/agent/kws_result` | `KwsResult` | 原厂检测到唤醒词后产生的事件，包含 `event_id` 和 `keyword` |
-| `/aima/agent/vad_result` | `VadResult` | 同一语句按 `BOS → CONTINUE → EOS` 收集 `pcm`，格式为 16 kHz 单声道小端 PCM16 |
+| `/aima/agent/tts_result` | `TtsResult` | 通过 `event_id` 和 `state` 判断本次唤醒的应答是否结束 |
+| `/aima/agent/vad_result` | `VadResult` | 每个分段按 `BOS → CONTINUE → EOS` 收集 `pcm`，格式为 16 kHz 单声道小端 PCM16 |
 
-两个话题均使用 Best Effort、Volatile、深度 10。服务返回须检查响应码与成功状态。公开 SDK 只提供设置接口，没有读取当前截流点和规则的配套服务。写入前要确认没有其他应用依赖自定义规则。
+三个话题均使用 Best Effort、Volatile、深度 10。服务返回须检查响应码与成功状态。公开 SDK 只提供设置接口，没有读取当前截流点和规则的配套服务。写入前要确认没有其他应用依赖自定义规则。
 
 `MASK_KWS=3` 保留采音和唤醒词检测，关闭 VAD 及后续处理。`MASK_VAD=7` 增加语音分段，原厂后续的语义处理和动作执行仍被截断。`MASK_ALL=63` 和空规则对应出厂全链路。待机时麦克风仍为原厂唤醒词检测提供信号。节电幅度需要同机测量。
 
 ### 一句话的起止和超时
 
-1. [门控接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)检查服务与两个发布端，进入档位 3。仅接收新的、带关键词和事件编号的 `KwsResult`。普通分段、缓存的监听状态或上次的唤醒事件都不能开窗。
-2. 唤醒后切换到 7。按同一 `event_id` 从 BOS 拼到 EOS，保留首尾帧。沿用 0.2 至 15 秒的单句限制。缺少开头、编号错配、PCM 字节数为奇数、帧间隔超过 3 秒或分段超过 18 秒都丢弃。Best Effort 不保证每个中间包都到达，不能仅凭首尾帧证明无丢包。
-3. [语音会话](../src/botbuddy/voice/session.py)在调用模型、执行技能和播放前先回到 3，期间不接受新的业务语音。有效语句从 EOS 重新计 30 秒。模型判断为噪声时沿用原截止时间。播报和技能耗时计入这 30 秒，过期不重新开窗。截止前已开始的语句允许在上述限时内说完。
-4. 超时后清空对话记录和待确认任务。再次唤醒才能开始新对话。日志中可查 `VOICE_CUTOFF mask=3`、`mask=7`、`VOICE_WAITING_FOR_NATIVE_LISTENING` 和正常退出的 `mask=63`。只看到 3 也可能是正在处理或播报。
+1. [门控接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)确认门控服务、唤醒和 VAD 发布端可用后，进入档位 3。唤醒事件要有关键词和新的事件编号。收音时再喊一次唤醒词，立即废弃还没提交的分段，回到档位 3。重复投递同一个唤醒事件不重置计时。
+2. 等同一 `event_id` 的原厂应答结束、中断或失败才开档位 7，避免把“在呢”当成用户的第一句。没有收到应答事件时，从唤醒起等 1.5 秒。只收到开始事件时，从唤醒起最多等 3 秒。两种超时都会记录 `VOICE_WAKE_REPLY_TIMEOUT`，随后开放收音。新窗口会清空对话和待确认的任务。
+3. 每段按同一 `event_id` 从 BOS 拼到 EOS，保留首尾帧。EOS 之后等 400 毫秒，期间出现新 BOS 就接着收，分段之间允许换编号。最后一段结束后只提交一次，正常单句因此多等约 0.4 秒。两条独立指令若间隔过短，也可能被合并。整句音频须在 0.2 至 15 秒之间，收集时间上限 18 秒。缺少开头、段内编号错配、PCM 字节数为奇数或帧间隔超过 3 秒时丢弃残句。Best Effort 不能保证所有中间帧都到达。
+4. [语音会话](../src/botbuddy/voice/session.py)在调用模型、执行技能和播放前回到 3。30 秒从唤醒或最近一句有效语音的最后一个 EOS 算起，合并等待、模型处理和播放都计入。噪声不刷新期限。截止前开始的分段仍可在单句时限内说完。超时后清空对话和待确认任务，等下一次唤醒。
+
+### 怎么判断一句话停在哪一步
+
+| 日志 | 看什么 |
+| --- | --- |
+| `VOICE_WAKE_REPLY state=2`，随后 `VOICE_CUTOFF mask=7` | 本次应答正常结束，开始收音。状态 3 表示中断，4 表示失败 |
+| `VOICE_WAKE_REPLY_TIMEOUT` | 状态 0 表示没有匹配的播报事件，1 表示收到了开始但没收到结束 |
+| `VOICE_UTTERANCE segments=2 audio_ms=1800` | 两段合为一句，共 1.8 秒音频。这里只记录段数和时长 |
+| `TURN_ERROR ValueError` | 后面是抛错函数、行号和经过脱敏、截长的错误原因 |
+| `VOICE_WAITING_FOR_NATIVE_LISTENING` | 正在等唤醒。仅看到 `mask=3` 也可能是正在处理或播报 |
+| `VOICE_CUTOFF mask=63` | 退出时恢复全开的请求成功 |
 
 门控失败时停止收音并报告错误。首次设置被明确拒绝时，原厂保持原状态，BotBuddy 不再写入。已接管或写入结果未知时，清理逻辑尝试恢复 63。强杀、掉电或服务离线会让清理失效。确认没有其他程序在用门控且原先就是默认规则后，可在本机 SDK 目录运行 `python3 examples/python/voice_cutoff.py`，选择 `MASK_ALL`（上述版本为选项 7），核实成功返回并实测原厂唤醒和回答。原有自定义规则应由持有规则的应用恢复。
 
@@ -126,20 +140,24 @@ bash scripts/test.sh
 
 ## 真机验收
 
-分别记录 T1、Q1 的机型、固件、原厂 Agent 进程号和接口检查结果。先在没有其他门控应用的设备上核对下面三项。命令只检查接口，不会录音、切换门控或运行技能。
+分别记录 T1、Q1 的机型、固件、原厂 Agent 进程号和接口检查结果。先在没有其他门控应用的设备上核对下面四项。命令只检查接口，不会录音、切换门控或运行技能。
 
 ```bash
 ros2 service type /aima/agent/speech/cutoff
 ros2 topic info -v /aima/agent/kws_result
+ros2 topic info -v /aima/agent/tts_result
 ros2 topic info -v /aima/agent/vad_result
 ```
 
-确认服务类型为 `aimdk_msgs/srv/SetVoiceCutoff`，两个话题分别有 `KwsResult` 和 `VadResult` 发布端。还要确认机载标准消息包提供现有播放路径需要的 `PlayMediaFile`、`StopTtsTraceId` 和 `TtsStatus`。启用 SDK 播报入口时还需要 `PlayTts` 和 `CommonState`。公开语音门控定义不能证明这些机载媒体接口都已部署。不要用下载的 SDK 覆盖机载包。
+确认服务类型为 `aimdk_msgs/srv/SetVoiceCutoff`，核对 `KwsResult`、`TtsResult` 和 `VadResult` 发布端。三种消息定义都需要安装。若只有 `TtsResult` 发布端缺失，唤醒会按上面的超时规则开放收音。还要确认机载标准消息包提供现有播放路径需要的 `PlayMediaFile`、`StopTtsTraceId` 和 `TtsStatus`。启用 SDK 播报入口时还需要 `PlayTts` 和 `CommonState`。公开语音门控定义不能证明这些机载媒体接口都已部署。不要用下载的 SDK 覆盖机载包。
 
 | 场景 | 应观察到的结果 |
 | --- | --- |
 | 启动后不说唤醒词，直接说普通业务句 | 不提交语音请求，不执行技能 |
-| 说原厂唤醒词，接着问“今日星期几” | 接收完整一段，只有 BotBuddy 给出业务答复，检查首字和尾音 |
+| 说原厂唤醒词，等应答结束再问“今日星期几” | 接收完整一段，只有 BotBuddy 给出业务答复，检查首字和尾音 |
+| 唤醒后先保持安静 | 原厂应答本身不产生 `VOICE_UTTERANCE` |
+| 问句中短暂停顿 | 若原厂送出相隔不足 400 毫秒的多段，日志应有一次 `VOICE_UTTERANCE`，段数与输入相符 |
+| 收音中再说唤醒词 | 废弃未提交的声音，只接收新应答之后的问题 |
 | 同一会话分别用普通话和粤语追问 | 保持启动时指定的输出方言，人工核对语义和发音 |
 | 播报期间出现回声 | 不把播放内容当下一句 |
 | 安静超过 30 秒，再说业务句 | 回到等待唤醒，不发送音频。再次说唤醒词后恢复 |

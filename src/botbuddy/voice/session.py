@@ -1,6 +1,7 @@
 """原厂语音门控、整句 WAV 规划与技能交接。"""
 import logging
 import queue
+import re
 import time
 
 from botbuddy.core.engine import execute, CleanupUnconfirmed, exclusive_interaction
@@ -13,6 +14,18 @@ from botbuddy.core.timing import measure
 
 logger = logging.getLogger(__name__)
 INTERACTION_RECOVERY_INTERVAL = 5.0
+
+
+def value_error_detail(error):
+    """保留单行错误原因和抛错位置，隐藏凭据与长编码数据。"""
+    frame = error.__traceback__
+    while frame and frame.tb_next:
+        frame = frame.tb_next
+    location = f'{frame.tb_frame.f_code.co_name}:{frame.tb_lineno}' if frame else ''
+    detail = ' '.join(str(error).split())
+    detail = re.sub(r'(?i)(?:bearer\s+|sk-|(?:api[_-]?key|token|password|secret)["\x27]?\s*[:=]\s*["\x27]?'
+                    r'|data:audio/[^,]*,)[^\s,}]+|[A-Za-z0-9+/=_-]{80,}', '[已隐藏]', detail)
+    return f'{location} {detail[:320]}'
 
 
 def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
@@ -205,7 +218,7 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
                     # 新唤醒词开始独立会话，清除上一次的计划与对话。
                     history.clear()
                     pending_plan = None
-                    logger.info('VOICE_WINDOW_OPEN 30s after KWS')
+                    logger.info('VOICE_WINDOW_OPEN %.1fs after KWS', max(0, microphone.deadline - time.monotonic()))
                     continue
                 if bridge:
                     bridge.busy = True
@@ -312,7 +325,10 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
                     registry.check_resources(context, {'speaker'})
                     audio_output.ensure_idle()
                     context.cancelled.clear()
-                    logger.error('TURN_ERROR %s', type(error).__name__)
+                    if isinstance(error, ValueError):
+                        logger.error('TURN_ERROR %s %s', type(error).__name__, value_error_detail(error))
+                    else:
+                        logger.error('TURN_ERROR %s', type(error).__name__)
                     if isinstance(error, AudioError):
                         logger.error('AUDIO_ERROR %s', str(error))
                     history.clear()

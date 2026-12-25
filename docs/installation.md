@@ -8,7 +8,7 @@
 
 ### 语音门控和百炼连接
 
-本分支的 T1 和 Q1 都需要 `SetVoiceCutoff`、`KwsResult`、`VadResult`。请先核对[机载接口、全局规则和恢复方法](voice-cutoff.md)。模型服务只需配置北京地域的百炼 Host 和 Key。Host 支持 `dashscope.aliyuncs.com` 或控制台提供的 `WorkspaceId.cn-beijing.maas.aliyuncs.com`。向导在本地校验参数格式，模型权限和额度需要通过实际请求核实。
+本分支的 T1 和 Q1 都需要 `SetVoiceCutoff`、`KwsResult`、`TtsResult` 和 `VadResult`。请先核对[机载接口、全局规则和恢复方法](voice-cutoff.md)。模型服务只需配置北京地域的百炼 Host 和 Key。Host 支持 `dashscope.aliyuncs.com` 或控制台提供的 `WorkspaceId.cn-beijing.maas.aliyuncs.com`。向导在本地校验参数格式，模型权限和额度需要通过实际请求核实。
 
 ### 安装框架
 

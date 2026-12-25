@@ -3,19 +3,24 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 
 from .robot_audio import AudioError, AudioRequestRejected, check_cancel
 
 logger = logging.getLogger(__name__)
 CUTOFF = '/aima/agent/speech/cutoff'
 KWS = '/aima/agent/kws_result'
+TTS = '/aima/agent/tts_result'
 VAD = '/aima/agent/vad_result'
+MERGE_SECONDS = .4
+WAKE_REPLY_WAIT = 1.5
+WAKE_REPLY_LIMIT = 3
 
 
 def cutoff_types():
     """核对机载门控档位、分段常量和消息字段，类型不匹配时不写设备。"""
     try:
-        from aimdk_msgs.msg import KwsResult, VadResult
+        from aimdk_msgs.msg import KwsResult, TtsResult, VadResult
         from aimdk_msgs.srv import SetVoiceCutoff
         request = SetVoiceCutoff.Request()
         header = SetVoiceCutoff.Response().header
@@ -24,15 +29,19 @@ def cutoff_types():
             raise AttributeError()
         if (VadResult.BOS, VadResult.CONTINUE, VadResult.EOS) != (1, 2, 3):
             raise AttributeError()
+        if (TtsResult.STATE_STARTED, TtsResult.STATE_FINISHED,
+                TtsResult.STATE_INTERRUPTED, TtsResult.STATE_FAILED) != (1, 2, 3, 4):
+            raise AttributeError()
         for message, fields in ((KwsResult(), ('event_id', 'keyword')),
+                                (TtsResult(), ('event_id', 'state')),
                                 (VadResult(), ('event_id', 'vad_state', 'pcm'))):
             stamp_ns(message)
             for field in fields:
                 getattr(message, field)
         request.mask, request.rules = request.MASK_KWS, []
     except (ImportError, AttributeError, TypeError, AssertionError):
-        raise AudioError('机载 SDK 缺少兼容的 SetVoiceCutoff、KwsResult 或 VadResult，未接管语音。') from None
-    return SetVoiceCutoff, KwsResult, VadResult
+        raise AudioError('机载 SDK 缺少兼容的 SetVoiceCutoff、KwsResult、TtsResult 或 VadResult，未接管语音。') from None
+    return SetVoiceCutoff, KwsResult, TtsResult, VadResult
 
 
 def stamp_ns(msg):
@@ -53,7 +62,9 @@ class CutoffVoiceInput:
         self.subscriptions = []
         self.phase = 'muted'
         self.deadline = self.last_health_check = 0
-        self.client = self.mask = self.wake = self.last_wake = None
+        self.client = self.mask = self.wake = None
+        self.recent_wakes = deque(maxlen=16)
+        self.merge_until = None
         self.owned = False
         self.spoken_at = None
 
@@ -93,17 +104,18 @@ class CutoffVoiceInput:
         return self.generation
 
     def start(self):
-        """检查遗留恢复记录和服务可用性，订阅唤醒与分段后进入等待状态。"""
+        """检查服务和恢复记录，订阅唤醒、原厂应答与分段后进入等待状态。"""
         for name in ('agent_mode.json', 'agent_one_turn.json', 'agent_voice_probe.json',
                      'agent_sdk_dependency_probe.json'):
             if (self.runtime / name).exists():
                 raise AudioError(f'存在未完成的原厂模式恢复记录 {name}，请先用原工具恢复。')
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-        service, kws, vad = cutoff_types()
+        service, kws, tts, vad = cutoff_types()
         self.request = service.Request
         self.client = self.robot.node.create_client(service, CUTOFF)
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
-        for kind, topic, callback in ((kws, KWS, self.on_wake), (vad, VAD, self.on_audio)):
+        for kind, topic, callback in ((kws, KWS, self.on_wake), (tts, TTS, self.on_reply),
+                                      (vad, VAD, self.on_audio)):
             self.subscriptions.append(self.robot.node.create_subscription(kind, topic, callback, qos))
         deadline = time.monotonic() + 15
         while not self.client.service_is_ready() or any(
@@ -159,7 +171,7 @@ class CutoffVoiceInput:
         """仅在有效窗口内开启分句，噪声不延长原期限。"""
         if self.error:
             raise self.error
-        if not self.current(generation) or self.phase in ('waiting', 'exclusive'):
+        if not self.current(generation) or self.phase in ('waiting', 'waking', 'exclusive'):
             return
         if reset_deadline and self.spoken_at is not None:
             self.deadline = self.spoken_at + 30
@@ -173,30 +185,78 @@ class CutoffVoiceInput:
         self.set_mask(self.request.MASK_VAD)
 
     def on_wake(self, msg):
-        """缓存等待期间收到的新唤醒事件，忽略重复和过期消息。"""
-        if self.phase == 'waiting' and not self.closed.is_set() and self.wake is None:
-            stamp = stamp_ns(msg)
-            if (msg.keyword.strip() and msg.event_id and msg.event_id != self.last_wake
-                    and (not stamp or stamp >= self.opened_at_ns)):
-                self.wake = msg.event_id
+        """新唤醒撤销半句和待合并音频，防止把唤醒词本身作为用户指令。"""
+        if self.closed.is_set() or self.phase not in ('waiting', 'waking', 'listening'):
+            return
+        stamp = stamp_ns(msg)
+        if (not msg.keyword.strip() or not msg.event_id or msg.event_id in self.recent_wakes
+                or (stamp and stamp < self.opened_at_ns)):
+            return
+        self.phase, self.wake = 'waking', msg.event_id
+        self.recent_wakes.append(self.wake)
+        self.buffer = self.merge_until = self.spoken_at = None
+        self.opened_at_ns = stamp or self.robot.node.get_clock().now().nanoseconds
+        self.woke_at, self.reply_state = time.monotonic(), 0
+        self.deadline = self.woke_at + 30
+
+    def on_reply(self, msg):
+        """只跟踪本次唤醒的原厂应答，迟到的开始消息不能推翻终态。"""
+        if self.closed.is_set() or self.phase != 'waking' or msg.event_id != self.wake:
+            return
+        stamp = stamp_ns(msg)
+        if (not stamp or stamp >= self.opened_at_ns) and self.reply_state < 2 and msg.state in (1, 2, 3, 4):
+            self.reply_state = msg.state
+
+    def check_wake_reply(self):
+        """在主循环等原厂说完再收音，消息缺失时按唤醒时间限时放行。"""
+        self.set_mask(self.request.MASK_KWS)
+        elapsed = time.monotonic() - self.woke_at
+        if self.reply_state < 2:
+            if elapsed < (WAKE_REPLY_LIMIT if self.reply_state else WAKE_REPLY_WAIT):
+                return
+            logger.warning('VOICE_WAKE_REPLY_TIMEOUT state=%d wait=%.3fs', self.reply_state, elapsed)
+        else:
+            logger.info('VOICE_WAKE_REPLY state=%d wait=%.3fs', self.reply_state, elapsed)
+        self.phase, self.wake = 'muted', None
+        self.emit('native_listening')
+        self.listen(self.generation)
+
+    def finish_utterance(self):
+        """合并期满只提交一次，接话期限从最后一个尾帧起算。"""
+        audio, self.buffer, self.merge_until = self.buffer, None, None
+        if len(audio) >= 6400:
+            self.spoken_at = self.last_packet_at
+            self.phase = 'muted'
+            logger.info('VOICE_UTTERANCE segments=%d audio_ms=%d', self.segments, len(audio) // 32)
+            self.emit('utterance', bytes(audio))
 
     def on_audio(self, msg):
-        """按事件编号拼接首帧到尾帧的 PCM，丢弃断流、过长和过短的语句。"""
+        """逐段校验事件编号，短暂停顿后的新首帧接在上一段末尾，整句共用长度限制。"""
         if self.closed.is_set() or self.phase != 'listening':
             return
         now, stamp = time.monotonic(), stamp_ns(msg)
         if stamp and stamp < self.opened_at_ns:
             return
         state, pcm = msg.vad_state, bytes(msg.pcm)
+        if self.buffer is not None and self.merge_until is not None:
+            if now >= self.merge_until:
+                self.finish_utterance()
+                if self.phase != 'listening':
+                    return
+            elif state != 1:
+                return
         if not msg.event_id or state not in (1, 2, 3) or len(pcm) % 2:
             self.buffer = None
             return
         if state == 1:
-            self.buffer = None
             if now >= self.deadline:
+                self.buffer = None
                 return
-            self.event_id, self.started_at, self.last_packet_at = msg.event_id, now, now
-            self.buffer = bytearray()
+            if self.buffer is None or self.merge_until is None:
+                self.buffer, self.started_at, self.segments = bytearray(), now, 0
+            self.event_id, self.last_packet_at = msg.event_id, now
+            self.merge_until = None
+            self.segments += 1
         if self.buffer is None:
             return
         if (msg.event_id != self.event_id or now - self.last_packet_at > 3
@@ -206,11 +266,7 @@ class CutoffVoiceInput:
         self.buffer.extend(pcm)
         self.last_packet_at = now
         if state == 3:
-            audio, self.buffer = self.buffer, None
-            if len(audio) >= 6400:
-                self.spoken_at = now
-                self.phase = 'muted'
-                self.emit('utterance', bytes(audio))
+            self.merge_until = min(now + MERGE_SECONDS, self.deadline)
 
     def check_health(self):
         """由主线程处理唤醒、断帧和静默超时，并定期确认原厂接口仍在线。"""
@@ -218,15 +274,15 @@ class CutoffVoiceInput:
             return
         if self.error:
             raise self.error
-        if self.wake is not None:
-            self.last_wake, self.wake = self.wake, None
-            self.phase = 'muted'
-            self.deadline = time.monotonic() + 30
-            self.emit('native_listening')
-            self.listen(self.generation)
+        if self.phase == 'waking':
+            self.check_wake_reply()
         now = time.monotonic()
-        if self.buffer is not None and (now - self.last_packet_at > 3 or now - self.started_at > 18):
-            self.buffer = None
+        if self.buffer is not None:
+            if self.merge_until is not None:
+                if now >= self.merge_until:
+                    self.finish_utterance()
+            elif now - self.last_packet_at > 3 or now - self.started_at > 18:
+                self.buffer = None
         if self.phase == 'listening' and self.buffer is None and now >= self.deadline:
             self.wait_for_listening(self.generation)
             self.emit('timeout')

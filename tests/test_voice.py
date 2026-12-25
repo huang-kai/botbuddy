@@ -84,6 +84,10 @@ class DialogueTests(unittest.TestCase):
         player.robot.prepared_audio = prepared
         path = Path(__file__).resolve().parents[1] / 'resource/voice/network-error.wav'
         player.play(path, on_finished=lambda: mic.listen(0))
+        self.assertIsNotNone(mic.buffer)
+        mic.last_health_check = mic.last_packet_at
+        with patch('time.monotonic', return_value=mic.last_packet_at + .45):
+            mic.check_health()
         self.assertEqual(mic.events.get_nowait()[1], 'utterance')
         self.assertIsNone(mic.wake)
 
@@ -174,6 +178,8 @@ class DialogueTests(unittest.TestCase):
                     self.on_audio(SimpleNamespace(event_id='turn', vad_state=state,
                         header=SimpleNamespace(stamp=SimpleNamespace(sec=0, nanosec=2)),
                         pcm=b'\0' * 6400))
+                if self.buffer is not None:
+                    self.finish_utterance()
         def plan_audio(pcm, registry, config, history, skill_context, context, *, confirming):
             from botbuddy.core.planner import Proposal, plan_audio as real_plan_audio
             self.assertEqual(pcm, bytes(12800))
@@ -539,6 +545,17 @@ class DialogueTests(unittest.TestCase):
                 raise TtsNetworkError()
         trace, _ = self.dialogue(['你好', '退出语音助手'], [ValueError('invalid')], on_prepare=prepare)
         self.assertEqual(sum(event == ('tts', NETWORK_ERROR_PROMPT) for event in trace), 1)
+
+    def test_value_error_log_identifies_failure_without_credentials_or_audio(self):
+        """保留可定位的错误原因，避免把密钥、整段音频或伪造的日志行写进日志。"""
+        error = ValueError('无效的语音会话控制指令。\nAuthorization: Bearer sk-test-key '
+                           'api_key=secret-value data:audio/wav;base64,' + 'Q' * 500)
+        with self.assertLogs('botbuddy.voice.session', level='ERROR') as logs:
+            self.dialogue([error, '退出助手'], [])
+        line = next(line for line in logs.output if 'TURN_ERROR ValueError' in line)
+        self.assertIn('无效的语音会话控制指令。', line)
+        for private in ('\n', 'sk-test-key', 'secret-value', 'Q' * 16):
+            self.assertNotIn(private, line)
 
     def test_non_network_provider_error_retains_generic_result(self):
         trace, _ = self.dialogue([ValueError('Omni HTTP 401'), '退出语音助手'], [])
