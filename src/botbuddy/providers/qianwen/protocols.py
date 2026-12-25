@@ -35,7 +35,7 @@ def tts_request(model, voice, text, language_hint='zh'):
     if tts_protocol(model) == 'multimodal':
         return MULTIMODAL, {'model': model, 'input': {'text': text, 'voice': voice,
                                                      'language_type': 'Chinese'}}
-    options = {'text': text, 'voice': voice, 'format': 'wav', 'sample_rate': 24000}
+    options = {'text': text, 'voice': voice, 'format': 'wav', 'sample_rate': 16000}
     if language_hint:
         options['language_hints'] = [language_hint]
     return SYNTHESIZER, {'model': model, 'input': options}

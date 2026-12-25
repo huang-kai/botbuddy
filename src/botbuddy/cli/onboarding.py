@@ -1,6 +1,5 @@
 """框架主持向导；随包技能也走普通 RPK / ZIP 安装路径。"""
 import re
-import subprocess
 import zipfile
 
 from botbuddy.config.models import configure_voice_models
@@ -42,31 +41,25 @@ def bundled_skills():
 
 
 def configure_robot(ui):
-    """识别所在板并准备必要的跨板音频连接，安装阶段不写语音门控。"""
-    from botbuddy.integrations.primebot.ssh_setup import local_identity, setup_voice_ssh
+    """提示当前板的语音能力，向导不连接其他板或修改门控。"""
+    from botbuddy.integrations.primebot.device import local_identity
     try:
         identity = local_identity()
-        if identity is None:
-            return
-        from botbuddy.integrations.primebot.device import audio_host
-        ui.header('机器人连接', '自动连接原厂语音服务')
-        host = audio_host()
-        if host == 'local':
-            ui.info('使用本板原厂语音服务，无需配置跨板 SSH。')
-        else:
-            setup_voice_ssh(host, identity, ui.info)
-        ui.info('启动时检查原厂语音门控服务与唤醒、VAD 话题。')
-    except subprocess.SubprocessError:
-        raise SetupError('机器人连接超时或验证失败；已保留安装文件，运行 botbuddy onboard 可重试。') from None
-    except (RuntimeError, OSError, ValueError) as error:
-        raise SetupError('机器人连接尚未完成：' + str(error)
-                         + '。已保留安装文件，运行 botbuddy onboard 可继续配置。') from None
+    except RuntimeError as error:
+        raise SetupError(str(error)) from None
+    if identity is None:
+        return
+    ui.header('运行环境', identity.series + ' · ' + identity.sku)
+    if identity.soc_index == '0':
+        ui.info('使用本机原厂语音服务。启动时检查语音门控、唤醒和 VAD。')
+    else:
+        ui.info('当前是大脑板，配置仅保存在本机。请在运控板（SoC 0）安装并运行 botbuddy start。')
 
 
 def onboard(ui, *, dialect='zh', choose_language=True):
     """引导用户配置连接、语言和音色，再依次运行所选技能自己的配置向导。"""
     from botbuddy import __version__
-    ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 交互语言与音色 → 技能配置')
+    ui.header('BotBuddy ' + __version__, '平台配置 · 模型服务 → 交互语言与音色 → 技能配置')
     ui.info('方向键移动，空格多选，回车确认；Ctrl+C 可取消并保留已完成步骤。')
     configure_robot(ui)
     ui.header('1 / 3 · 模型服务')

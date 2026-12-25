@@ -1,7 +1,6 @@
 """使用现有北京地域百炼配置生成千问提示音，输出 SDK 可播放的 WAV。"""
 import argparse
 import http.client
-import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,6 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-import wave
 
 from .protocols import tts_protocol, tts_request
 from botbuddy.core.timing import measure
@@ -46,14 +44,10 @@ def normalize_wav(data):
             and struct.unpack_from('<I', data, 40)[0] == 0x7fffff9b):
         if len(data) > MAX_BYTES or (len(data) - 44) % 2:
             raise TtsError('TTS 流式 WAV 数据长度异常。')
-        with wave.open(io.BytesIO(data), 'rb') as audio:
-            if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 24000):
-                raise TtsError('TTS 流式 WAV 格式异常。')
-        output = io.BytesIO()
-        with wave.open(output, 'wb') as audio:
-            audio.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
-            audio.writeframes(data[44:])
-        data = output.getvalue()
+        header = bytearray(data[:44])
+        struct.pack_into('<I', header, 4, len(data) - 8)
+        struct.pack_into('<I', header, 40, len(data) - 44)
+        data = bytes(header) + data[44:]
     validate_wav(data)
     return data
 

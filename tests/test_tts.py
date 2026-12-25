@@ -14,16 +14,31 @@ from botbuddy.voice.speech_cache import SpeechCache, NETWORK_ERROR_PROMPT
 from botbuddy.voice.audio_format import validate_wav
 
 
-def tts_fixture():
+def tts_fixture(rate=24000):
+    """模拟百炼返回的 10 毫秒单声道 WAV 和短时下载地址。"""
     output = io.BytesIO()
     with wave.open(output, 'wb') as audio:
-        audio.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
-        audio.writeframes(b'\0\0' * 240)
+        audio.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+        audio.writeframes(b'\0\0' * (rate // 100))
     return output.getvalue(), {'output': {'finish_reason': 'stop', 'audio': {
         'url': 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/pre/test.wav?signature=test'}}}
 
 
 class TtsTests(unittest.TestCase):
+    def test_voice_session_requests_and_keeps_native_wav(self):
+        """语音会话应请求 16 kHz，下载后的标准文件逐字节保留。"""
+        from botbuddy.providers.qianwen import voice_models
+        _, config = voice_models({'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture'}, 'zh')
+        data, _ = tts_fixture(16000)
+        opener = self.opener(audio=data)
+        with patch('urllib.request.build_opener', return_value=opener):
+            result = synthesize_wav('你好。', config)
+        body = json.loads(opener.open.call_args_list[0].args[0].data)
+        self.assertEqual(body['input']['sample_rate'], 16000)
+        self.assertEqual(body['input']['format'], 'wav')
+        self.assertEqual(result, data)
+        self.assertEqual(validate_wav(result), .01)
+
     def test_foreign_languages_select_fixed_prompts_voice_and_hint(self):
         from botbuddy.providers.qianwen import LANGUAGES, voice_models
         from botbuddy.voice.speech_cache import COMMON_PROMPTS, prompts_for
@@ -63,7 +78,7 @@ class TtsTests(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {
             'model': 'qwen-audio-3.0-tts-plus', 'input': {
                 'text': '连接成功。', 'voice': 'longanlingxin',
-                'format': 'wav', 'sample_rate': 24000, 'language_hints': ['zh']}})
+                'format': 'wav', 'sample_rate': 16000, 'language_hints': ['zh']}})
         self.assertTrue(download.full_url.startswith('https://dashscope-result-bj.'))
         self.assertIsNone(download.get_header('Authorization'))
 
@@ -144,6 +159,16 @@ class TtsTests(unittest.TestCase):
         with patch('urllib.request.build_opener', return_value=opener), self.assertRaises(TtsError):
             synthesize_wav('连接成功。', self.config)
 
+    def test_placeholder_lengths_preserve_the_actual_wav_rate(self):
+        """只修复流式长度占位，保留音频格式和样本。"""
+        for rate in (16000, 24000):
+            data, _ = tts_fixture(rate)
+            stream = bytearray(data)
+            stream[4:8] = (0x7fffffbf).to_bytes(4, 'little')
+            stream[40:44] = (0x7fffff9b).to_bytes(4, 'little')
+            with self.subTest(rate=rate), patch('urllib.request.build_opener', return_value=self.opener(audio=stream)):
+                self.assertEqual(synthesize_wav('测试。', self.config), data)
+
 
 def wav():
     output = io.BytesIO()
@@ -154,6 +179,20 @@ def wav():
 
 
 class SpeechCacheTests(unittest.TestCase):
+    def test_voice_upgrade_reuses_existing_24k_cache_without_request(self):
+        """同一音色的历史缓存继续命中，换采样率不触发第二次付费合成。"""
+        from botbuddy.providers.qianwen import voice_models
+        _, config = voice_models({'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture'}, 'zh')
+        old_key = json.dumps(['qianwen', 'qwen-audio-3.1-tts-flash',
+                              'https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+                              'longanlingxin_v3.1', 'pcm16-24k-v1'])
+        with tempfile.TemporaryDirectory() as root:
+            old = SpeechCache(root, Mock(return_value=wav()), identity=old_key).prepare('我在。')
+            with patch('urllib.request.build_opener', side_effect=AssertionError('不能重新合成')):
+                current = SpeechCache(root, config=config).prepare('我在。')
+            self.assertEqual(current, old)
+            self.assertEqual(current.read_bytes(), wav())
+
     def test_network_notice_is_available_without_cache_or_cloud(self):
         with tempfile.TemporaryDirectory() as root:
             synth = Mock(side_effect=TimeoutError('offline'))

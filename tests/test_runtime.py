@@ -52,8 +52,7 @@ class RuntimeTests(unittest.TestCase):
         for name in ('providers.qianwen.llm', 'providers.qianwen.tts',
                      'integrations.primebot.voice_cutoff',
                      'voice.audio_format', 'integrations.primebot.robot_audio',
-                     'integrations.primebot.native_media', 'integrations.primebot.prepared_audio',
-                     'integrations.primebot.prepare_audio_process'):
+                     'integrations.primebot.native_media', 'voice.audio'):
             module = importlib.import_module('botbuddy.' + name)
             self.assertTrue(Path(module.__file__).is_relative_to(ROOT))
         with patch('botbuddy.skills.manager.load_entry') as load:

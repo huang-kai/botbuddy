@@ -1,13 +1,12 @@
 """用最近一次唤醒词的阵列时差筛选原厂 VAD。这里只接收方向数据，不接收阵列音频。"""
 import logging
 import math
+import os
 from collections import deque
 from pathlib import Path
-import shlex
 import subprocess
+import sys
 import threading
-
-from .device import host_command
 
 logger = logging.getLogger(__name__)
 
@@ -20,17 +19,17 @@ class WakeDirection:
         self.samples = deque(maxlen=500)
         self.target = self.process = None
 
-    def start(self, runtime):
-        """沿用音频板连接启动临时测向进程，回到待机时复用仍在运行的进程。"""
+    def start(self):
+        """在运控板启动独立测向进程，待机时复用，限制矩阵计算线程数。"""
         if self.process:
             if self.process.poll() is None:
                 return
             self.close()
         try:
-            script = Path(__file__).with_name('direction_process.py').read_text()
-            command = 'exec env OPENBLAS_NUM_THREADS=1 python3 -B -u -c ' + shlex.quote(script)
-            self.process = subprocess.Popen(host_command(runtime, command), stdin=subprocess.PIPE,
-                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            script = Path(__file__).with_name('direction_process.py')
+            self.process = subprocess.Popen(
+                [sys.executable, '-B', '-u', str(script)], env=dict(os.environ, OPENBLAS_NUM_THREADS='1'),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         except OSError:
             logger.warning('VOICE_DIRECTION unavailable，继续普通收音')
             return
@@ -53,7 +52,7 @@ class WakeDirection:
             logger.warning('VOICE_DIRECTION unavailable，继续普通收音')
 
     def close(self):
-        """关闭控制管道，让音频板结束自有采集；不停止原厂 Agent。"""
+        """通过控制管道结束本机测向采集，保留原厂 Agent。"""
         if self.process:
             proc = self.process
             proc.stdin.close()

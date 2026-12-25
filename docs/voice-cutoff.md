@@ -6,7 +6,7 @@
 
 ## 默认普通话，按需指定语言或方言
 
-确认机器人已安装本分支，按下面的真机验收步骤检查机载接口。已配置北京地域百炼连接的机器可以直接运行 `botbuddy start --lang yue`。首次配置可在本分支源码目录执行以下命令。T1 和 Q1 都推荐在运控板本地安装、配置和启动。
+确认机器人已安装本分支，按下面的真机验收步骤检查机载接口。已配置北京地域百炼连接的机器可以直接运行 `botbuddy start --lang yue`。首次配置可在本分支源码目录执行以下命令。请在 T1 或 Q1 的运控板安装、配置和启动。大脑板执行 `start` 会在接管门控前退出。
 
 ```bash
 source ./scripts/install.sh --no-onboard
@@ -33,7 +33,7 @@ flowchart TD
     Q -->|需要技能| P[读取 SKILL.md 和校验参数]
     P -->|通过原有确认流程| S[执行技能]
     S -->|真实结果| Q
-    Q -->|对话回复| T[指定方言合成和播放]
+    Q -->|对话回复| T[按选定音色取得 16 kHz WAV 并在本机播放]
     T -->|播报结束，重新计时 30 秒| V
     Q -->|无有效语音，不播报，沿用尾帧时间| V
     A -.->|程序退出| X[恢复原厂门控 63]
@@ -72,7 +72,7 @@ flowchart TD
 | `VOICE_CUTOFF mask=7` | 启动或独占应用交还时设置门控。休眠和唤醒都保持此档位 |
 | `VOICE_VAD subscribed` | 已向本机 ROS 节点注册分段回调，首帧到达还取决于通信匹配 |
 | `VOICE_WAKE_REPLY state=2` | 应答结束，开始接收新分段。状态 3 表示中断，4 表示失败。对话内再唤醒不会重复写 7 |
-| `VOICE_DIRECTION ready` | 测向进程已收到第一帧。若出现 `unavailable`，检查音频板的阵列源与依赖 |
+| `VOICE_DIRECTION ready` | 测向进程已收到第一帧。若出现 `unavailable`，检查运控板的阵列源与依赖 |
 | `VOICE_DIRECTION wake_deg=235 mode=1 locked=True` | 示例角度为 235°，本次唤醒取得稳定参照。`locked=False` 时本轮按普通方式收音，旧参照已丢弃 |
 | `VOICE_DIRECTION ignored similarity=...` | 当前分段与唤醒方向明显不同，已丢弃。数值是时差向量相似度，不是角度 |
 | `VOICE_WAKE_REPLY_TIMEOUT` | 状态 0 表示没有匹配的播报事件，1 表示收到了开始但没收到结束 |

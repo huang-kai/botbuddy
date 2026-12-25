@@ -66,23 +66,34 @@ class DialogueTests(unittest.TestCase):
         player.start, player.poll, player.stop = Mock(), Mock(return_value=True), Mock()
         return player
 
+    def test_native_rate_file_is_played_in_place(self):
+        """16 kHz 缓存可直接交给原厂，原文件在播报后仍能重复使用。"""
+        import tempfile
+        from botbuddy.voice.audio_format import wav_16k
+        player = self.prompt_player()
+        data = wav_16k(bytes(16000))
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'prompt.wav'
+            path.write_bytes(data)
+            player.play(path)
+            player.start.assert_called_once_with(path, .5)
+            self.assertEqual(path.read_bytes(), data)
+
     def test_immediate_answer_during_audio_cleanup_needs_no_wake(self):
         node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1)))
         mic = CutoffVoiceInput(None, SimpleNamespace(node=node))
         mic.set_vad = Mock()
         mic.deadline = float('inf')
         player = self.prompt_player()
-        @contextlib.contextmanager
-        def prepared(_):
-            yield 'remote.wav'
-            # 用户在听到提问结束后立即回答；此时旧实现仍在清理远端文件。
+        def answer():
+            """刚收到播放结束反馈就接话，此时临时文件尚未清理。"""
+            mic.listen(0)
             for state in (1, 3):
                 mic.on_audio(SimpleNamespace(event_id='turn', vad_state=state,
                     header=SimpleNamespace(stamp=SimpleNamespace(sec=0, nanosec=2)),
                     pcm=b'\0' * 6400))
-        player.robot.prepared_audio = prepared
         path = Path(__file__).resolve().parents[1] / 'resource/voice/network-error.wav'
-        player.play(path, on_finished=lambda: mic.listen(0))
+        player.play(path, on_finished=answer)
         self.assertIsNotNone(mic.buffer)
         mic.last_health_check = mic.last_packet_at
         with patch('time.monotonic', return_value=mic.last_packet_at + .45):
@@ -93,7 +104,6 @@ class DialogueTests(unittest.TestCase):
     def test_failed_playback_does_not_open_answer_window(self):
         player = self.prompt_player()
         opened = []
-        player.robot.prepared_audio.return_value = contextlib.nullcontext('remote.wav')
         player.poll.side_effect = AudioError('failed')
         path = Path(__file__).resolve().parents[1] / 'resource/voice/network-error.wav'
         with self.assertRaises(AudioError):
@@ -123,7 +133,7 @@ class DialogueTests(unittest.TestCase):
             if ros_callbacks:
                 ros_callbacks.pop(0)()
         robot = SimpleNamespace(node=node, spin=spin,
-            check=lambda: dict(play_service=True, stop_service=True, soc0_ssh_connected=True))
+            check=lambda: dict(play_service=True, stop_service=True))
         answers = iter(inputs)
         def play(text, on_finished=None):
             trace.append(('tts', text))
@@ -131,16 +141,14 @@ class DialogueTests(unittest.TestCase):
                 on_play(text)
             if on_finished:
                 on_finished()
-        def audio_output(runtime, checkpoint):
-            def checked_play(text, **kwargs):
-                checkpoint()
-                if kwargs.get('checkpoint'):
-                    checking_playback[0] = True
-                    try:
-                        kwargs['checkpoint']()
-                    finally:
-                        checking_playback[0] = False
-                return play(text, on_finished=kwargs.get('on_finished'))
+        def audio_output(checkpoint):
+            def checked_play(text, on_finished=None):
+                checking_playback[0] = True
+                try:
+                    checkpoint()
+                finally:
+                    checking_playback[0] = False
+                return play(text, on_finished=on_finished)
             return SimpleNamespace(play=checked_play, close=lambda: None,
                                    ensure_idle=ensure_audio_idle or (lambda: None))
         microphones = []
@@ -211,11 +219,10 @@ class DialogueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             patches = {
                 'botbuddy.integrations.primebot.device.detect_device': lambda: SimpleNamespace(
-                    series=robot_series, sku='T1-2X' if robot_series == 'T1' else 'Q1-1X', soc_index='1'),
+                    series=robot_series, sku='T1-2X' if robot_series == 'T1' else 'Q1-1X', soc_index='0'),
                 'botbuddy.integrations.primebot.voice_cutoff.CutoffVoiceInput': Microphone,
                 'botbuddy.voice.audio.AudioOutput': audio_output,
                 'botbuddy.integrations.primebot.robot_audio.audio_session': lambda _: contextlib.nullcontext(robot),
-                'botbuddy.integrations.primebot.robot_audio.connect_soc0': lambda _: None,
                 'botbuddy.integrations.primebot.robot_audio.check_cancel': cancel_check or (lambda: None),
                 'botbuddy.integrations.primebot.voice_cutoff.cutoff_types': lambda: None,
                 'botbuddy.config.models.load_voice_models': lambda dialect: (

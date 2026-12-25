@@ -241,13 +241,15 @@ def main():
     args = parser.parse_args()
     launcher = None
     try:
-        from botbuddy.integrations.primebot.ssh_setup import local_identity
+        from botbuddy.integrations.primebot.device import local_identity
         args.home = args.home or data_directory()
         existing = (args.home.expanduser() / 'main.py').is_file()
         identity = local_identity()
         if identity:
-            board = '运控板' if identity['soc_index'] == '0' else '大脑板'
-            print(f'将在当前 {identity["series"]} {board}上安装 BotBuddy。', flush=True)
+            board = '运控板' if identity.soc_index == '0' else '大脑板'
+            print(f'将在当前 {identity.series} {board}上安装 BotBuddy。', flush=True)
+            if identity.soc_index != '0':
+                print('语音会话只支持运控板（SoC 0）。请在运控板安装并运行 botbuddy start。')
         launcher = install(args.home)
         if args.shell_env_file is not None:
             args.shell_env_file.write_text(str(launcher.parent / 'env.sh') + '\n')

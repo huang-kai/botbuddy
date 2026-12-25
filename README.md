@@ -16,7 +16,7 @@ BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Bu
 
 ## 安装前准备
 
-机器人需要系统 Python 3.10+、原厂 ROS 2 和设备随附的消息包。**T1 和 Q1 推荐在运控板（SoC 0）安装和运行**。这样收音和播放都在本板完成，大脑板休眠时仍能等唤醒。请先确认运控板能连接百炼。详见[安装部署](docs/installation.md)。
+**T1 和 Q1 的语音会话只在运控板（SoC 0）运行。** 登录后先执行 `cat /robot/data/info/soc_index`，输出 `0` 再安装。若为 `1`，请切换到运控板。运控板需要系统 Python 3.10+、原厂 ROS 2、设备随附的消息包及访问百炼的网络。收音和播放都在本机完成，大脑板休眠时仍能等唤醒。详见[安装部署](docs/installation.md)。
 
 ### 准备阿里云百炼 API Key 和模型权限
 
@@ -25,7 +25,7 @@ BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Bu
 | 在百炼中搜索的模型 ID | BotBuddy 用它做什么 |
 | --- | --- |
 | `qwen3.8-omni-flash` | [理解整句 WAV](https://help.aliyun.com/zh/model-studio/qwen-omni)，生成回复或调用技能 |
-| `qwen-audio-3.1-tts-flash` | [将回复合成为语音](https://help.aliyun.com/zh/model-studio/non-realtime-tts-user-guide)，使用向导中选定的音色 |
+| `qwen-audio-3.1-tts-flash` | [将回复合成为语音](https://help.aliyun.com/zh/model-studio/non-realtime-tts-user-guide)，使用向导中选定的音色，直接请求 16 kHz 单声道 WAV |
 
 1. **开通服务。** 登录[百炼控制台](https://bailian.console.aliyun.com/)，切到华北2（北京），按提示开通模型服务。实际调用可能产生费用，请确认账户状态和可用额度。
 2. **检查业务空间。** 在[业务空间管理](https://bailian.console.aliyun.com/cn-beijing/settings/workspace)选定空间。默认空间无需逐个授权。使用子业务空间时，请主账号或超级管理员在该空间的「模型列表」中搜索上面两个 ID，分别打开「模型调用」。无需开通训练或部署权限。详见[业务空间权限说明](https://help.aliyun.com/zh/model-studio/permission-management-overview)。
@@ -78,14 +78,15 @@ botbuddy start --lang yue    # 退出上一场会话后，临时改用粤语
 部署通过后，还需要通过 SSH 执行 Buddy 的安装脚本，准备依赖、注册命令并完成配置：
 
 ```bash
-ssh run@<机器人IP>
+ssh run@<运控板IP>
+cat /robot/data/info/soc_index  # 应输出 0
 cd /home/user/lumina/packages/botbuddy
 source ./scripts/install.sh
 ```
 
 这一步与从源码或解压 RPK 安装相同，只是安装源目录不同。Console 的包目录用于存放部署文件；Buddy 默认实际安装到当前用户的 `~/.botbuddy`，例如 `run` 用户的 `/home/run/.botbuddy`。仅在 Console 部署新包，不会自动更新这份已有安装。
 
-首次安装会自动进入向导，检查机器人连接，然后配置模型服务、语言与音色、可选技能。已有安装会保留配置、登录数据及技能启用状态，不自动重跑向导；需要重新配置或补装随包技能时，运行 `botbuddy onboard`。安装和启动都在当前板上完成。
+首次安装会自动进入向导，显示本机身份，然后配置模型服务、语言与音色、可选技能。已有安装会保留配置、登录数据及技能启用状态，不自动重跑向导；需要重新配置或补装随包技能时，运行 `botbuddy onboard`。安装和启动都在当前板上完成。
 
 ```bash
 botbuddy --version       # 确认已切换到新部署包的版本
@@ -109,7 +110,7 @@ cd botbuddy-release
 source ./scripts/install.sh
 ```
 
-向导检查机器人连接后，依次配置模型服务、交互语言与音色、技能。默认安装到当前板的 `~/.botbuddy`。在运控板执行安装命令时，安装器不会再探测或登录大脑板。旧版装在另一块板时，请先停止旧会话，避免两份程序同时控制全局门控。
+默认安装到当前板的 `~/.botbuddy`。向导依次配置模型服务、交互语言与音色、技能。每块板独立保存自己的配置。若旧版在大脑板运行，请先结束旧会话并确认恢复门控 `63`，再到运控板启动。原地升级会保留本机配置、凭据和已装技能。
 
 ## 开始使用
 
@@ -151,7 +152,7 @@ botbuddy update                     # 更新平台，保留兼容的技能版本
 | 语音门控、WAV 直传、交互语言与验收 | [原厂门控与百炼](docs/voice-cutoff.md) |
 | 唤醒、30 秒计时、播报和独占技能交接 | [音频流程与设计原因](docs/audio-flow.md) |
 | 代码如何组织、各目录做什么 | [项目结构](docs/project-structure.md) |
-| 板型、安装位置、SSH、启动和退出 | [安装部署](docs/installation.md) |
+| 运控板识别、安装位置、启动和退出 | [安装部署](docs/installation.md) |
 | 命令与参数 | [命令参考](docs/commands.md) |
 | 模型、环境变量、配置和日志路径 | [配置说明](docs/configuration.md) |
 | 单独安装、配置、启停和移除技能 | [技能管理](docs/skill-management.md) |

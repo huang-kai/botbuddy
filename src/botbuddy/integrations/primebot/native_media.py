@@ -1,17 +1,41 @@
-"""原厂媒体生命周期：真实播放期间暂停双工超时，仅停止自己的 trace。"""
+"""在运控板播放本地提示音，按本次 trace 确认播放和停止。"""
+from contextlib import contextmanager
 import logging
 import tempfile
 import time
 import uuid
-import wave
 from pathlib import Path
 
 from botbuddy.integrations.primebot.robot_audio import AudioError
+from botbuddy.providers.errors import TtsError
+from botbuddy.voice.audio_format import MAX_BYTES, prompt_pcm, wav_16k
 
 logger = logging.getLogger(__name__)
 
 
+@contextmanager
+def playback_wav(path):
+    """直接使用 16 kHz 文件，仅为 24 kHz 旧缓存或其他音源创建临时文件。"""
+    try:
+        if not isinstance(path, Path) or path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
+            raise AudioError('提示音路径无效或文件过大。')
+        rate, pcm = prompt_pcm(path.read_bytes())
+    except (OSError, TtsError) as error:
+        raise AudioError('无法读取本地提示音：' + str(error)) from None
+    if rate == 16000:
+        yield path.absolute(), len(pcm) / 32000
+        return
+
+    import audioop
+    data, _ = audioop.ratecv(pcm, 2, 1, rate, 16000, None)
+    with tempfile.TemporaryDirectory(prefix='botbuddy-media-', dir='/tmp') as directory:
+        converted = Path(directory) / 'audio.wav'
+        converted.write_bytes(wav_16k(data))
+        yield converted, len(data) / 32000
+
+
 def matched_publishers(subscription):
+    """检查订阅匹配，防止短提示开始时错过第一条状态。"""
     method = getattr(subscription, 'get_publisher_count', None)
     if callable(method):
         return method()
@@ -33,11 +57,14 @@ def matched_publishers(subscription):
 
 
 def status_value(enum, names, default=None):
+    """兼容不同固件对同一播放状态的命名。"""
     return next((value for name in names if type(value := getattr(enum, name, None)) is int), default)
 
 
 class NativeMedia:
+    """复用本机媒体客户端和反馈订阅，串行管理当前播报。"""
     def __init__(self, robot):
+        """建立播放、停止客户端并读取本机的状态枚举。"""
         from aimdk_msgs.msg import TtsStatus
         from aimdk_msgs.srv import PlayMediaFile, StopTtsTraceId
         self.robot = robot
@@ -60,6 +87,7 @@ class NativeMedia:
                                  status_value(enum, ('TTS_STATUS_TYPE_NOT_INQUE', 'NOT_INQUE'), 7)}
 
     def wait_feedback(self, cancellable=True):
+        """等待原厂发布端匹配，超时不发播放请求。"""
         deadline = time.monotonic() + 6
         while matched_publishers(self.subscription) < 1:
             self.robot.spin(cancellable=cancellable)
@@ -67,11 +95,13 @@ class NativeMedia:
                 raise AudioError('原厂媒体状态订阅尚未匹配，未提交请求。')
 
     def on_status(self, message):
+        """只接收本次播报的状态及到达时间。"""
         if message.trace_id == self.trace_id:
             self.events.append((time.monotonic(), int(message.tts_status.value)))
             self.events = self.events[-32:]
 
     def call(self, client, request, cancellable=True):
+        """限时等待媒体服务，结果未知时不重复请求。"""
         deadline = time.monotonic() + 12
         while not client.service_is_ready():
             self.robot.spin(cancellable=cancellable)
@@ -88,10 +118,11 @@ class NativeMedia:
             raise AudioError('原厂媒体请求失败。')
         return result
 
-    def start(self, remote_path, duration):
+    def start(self, path, duration):
+        """提交已校验的本机 WAV，保留 trace 供异常退出时清理。"""
         if self.submitted:
             raise AudioError('本任务仍有未结束的音频。')
-        if not 0 < duration <= 605 or not str(remote_path).startswith('/tmp/'):
+        if not 0 < duration <= 60 or not Path(path).is_absolute() or Path(path).suffix != '.wav':
             raise AudioError('原厂媒体路径或时长无效。')
         self.wait_feedback()
         self.trace_id = 'botbuddy_' + uuid.uuid4().hex
@@ -100,7 +131,7 @@ class NativeMedia:
         self.duration, self.requested_at = duration, time.monotonic()
         request = self.play_type.Request()
         media = request.media_file_req
-        media.file_name, media.sample_rate = str(remote_path), 16000
+        media.file_name, media.sample_rate = str(path), 16000
         media.priority_level.value = 1
         media.domain, media.trace_id = 'botbuddy', self.trace_id
         media.is_interrupted = False
@@ -112,9 +143,11 @@ class NativeMedia:
 
     @property
     def started(self):
+        """取得本次播报的第一条播放中反馈。"""
         return next((at for at, state in self.events if state == self.playing_status), None)
 
     def poll(self, now=None):
+        """结合开始、结束和实播时长确认自然结束。"""
         now = time.monotonic() if now is None else now
         terminal = next(((at, state) for at, state in self.events
                          if state in self.confirmed_terminal | self.failure_statuses), None)
@@ -135,6 +168,7 @@ class NativeMedia:
         return None
 
     def stop(self):
+        """只停止本次播报，等待原厂确认后再交还扬声器。"""
         if not self.submitted:
             return
         if any(state in self.confirmed_terminal for _, state in self.events):
@@ -161,30 +195,21 @@ class NativeMedia:
         self.submitted = False
 
     def play(self, path, on_finished=None):
-        # 千问缓存保持原始 24k；只为原厂 16k 媒体接口生成一次性转换文件。
-        import audioop
-        with wave.open(str(path), 'rb') as source:
-            if source.getnchannels() != 1 or source.getsampwidth() != 2 or source.getframerate() != 24000:
-                raise AudioError('提示音必须为 24k 单声道 PCM16。')
-            data, _ = audioop.ratecv(source.readframes(source.getnframes()), 2, 1, 24000, 16000, None)
-        with tempfile.TemporaryDirectory(prefix='botbuddy-media-') as directory:
-            converted = Path(directory) / 'audio.wav'
-            with wave.open(str(converted), 'wb') as target:
-                target.setparams((1, 2, 16000, 0, 'NONE', ''))
-                target.writeframes(data)
-            with self.robot.prepared_audio(converted) as remote:
-                try:
-                    self.start(remote, len(data) / 32000)
-                    while True:
-                        self.robot.spin()
-                        if self.poll():
-                            if on_finished is not None:
-                                on_finished()
-                            return
-                finally:
-                    self.stop()
+        """确认自然结束后先恢复接话，再释放本轮的临时资源。"""
+        with playback_wav(path) as (local, duration):
+            try:
+                self.start(local, duration)
+                while True:
+                    self.robot.spin()
+                    if self.poll():
+                        if on_finished is not None:
+                            on_finished()
+                        return
+            finally:
+                self.stop()
 
     def close(self):
+        """先停止当前播报，再释放客户端和状态订阅。"""
         try:
             self.stop()
         finally:

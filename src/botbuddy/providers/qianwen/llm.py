@@ -6,14 +6,14 @@ import urllib.error
 import urllib.request
 from botbuddy.providers.errors import ProviderNetworkError, is_network_error
 from botbuddy.providers.http import open_model_request
-from botbuddy.voice.audio_format import vad_wav
+from botbuddy.voice.audio_format import wav_16k
 
 OMNI_MODEL = 'qwen3.8-omni-flash'
 
 
 def audio_message(pcm):
     """把原厂 PCM 封装为内联 WAV 消息，模型直接接收声音。"""
-    data = base64.b64encode(vad_wav(pcm)).decode('ascii')
+    data = base64.b64encode(wav_16k(pcm)).decode('ascii')
     return {'role': 'user', 'content': [{'type': 'input_audio', 'input_audio': {
         'data': 'data:audio/wav;base64,' + data, 'format': 'wav'}}]}
 

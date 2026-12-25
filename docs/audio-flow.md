@@ -35,6 +35,30 @@ stateDiagram-v2
 3. **拼好一句再交给模型。** 原厂可能把一句话分成几段。Buddy 等 400 毫秒，看有没有下一段紧跟上来，再把 16 kHz 单声道 PCM16 [封装为 WAV](../src/botbuddy/voice/audio_format.py)。模型可以回答问题，也可以通过[原有工具](../src/botbuddy/core/planner.py)读取技能、查询上下文、提出任务。[普通话槽位](mandarin-slots.md)、技能校验和确认流程保持不变。
 4. **播报和接话。** 调用模型、执行普通技能和[播放回复](../src/botbuddy/integrations/primebot/native_media.py)时全程保持 7，宿主丢弃新来的普通分段。多段回复只在最后一段播完时开放接话。新的唤醒事件仍能接管，未提交的语音、旧对话和待确认计划会失效，已经执行的动作不会撤销。[会话主循环](../src/botbuddy/voice/session.py)
 
+### 从回复文字到听见回答
+
+例如用户问“七加八等于几”，Omni 听完用户的 WAV，生成“十五”这句回复。[会话主循环](../src/botbuddy/voice/session.py)把回复交给[语音缓存](../src/botbuddy/voice/speech_cache.py)。同一模型、音色和语言提示下，已有的有效提示音可以直接复用。
+
+```mermaid
+flowchart TD
+    Text["回复文字"] --> Hit{"本机有有效缓存吗"}
+    Hit -->|有| Check["读取 WAV 文件头并校验音频"]
+    Hit -->|无| Cloud["百炼按选定音色合成 16 kHz WAV"]
+    Cloud --> Save["校验并保存到本机缓存"] --> Check
+    Offline["随包断网提示音"] --> Check
+    Check -->|16 kHz| Local["原厂播放器读取缓存原文件"]
+    Check -->|24 kHz| Convert["仅本次重采样到 16 kHz"] --> Temp["原厂播放器读取临时文件"]
+    Local --> Status["按 trace_id 匹配开始和结束反馈"]
+    Temp --> Status
+    Status -->|确认最后一段播完| Listen["立即恢复接话，再清理临时文件"]
+```
+
+已核对的 T1 固件在 `PlayMediaFileRequest.msg` 中约定 16 kHz 单声道，暂不支持用 `sample_rate` 切换播放采样率。因此[百炼合成请求](../src/botbuddy/providers/qianwen/protocols.py)在 `input` 中设置 `"format": "wav"` 和 `"sample_rate": 16000`，详见[百炼 HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-http-api)。16 kHz 文件直接按本机路径提交，不再生成第二份 WAV。旧缓存、部分其他合成接口和随包断网提示音仍可能是 24 kHz。此时只转换采样率，原文件保留，也不会再请求一次合成。
+
+[宿主播放器](../src/botbuddy/voice/audio.py)只接收本地单声道 PCM16 WAV。音频锁保证前一条播报清理完再播下一条。原厂服务受理请求之后，[媒体客户端](../src/botbuddy/integrations/primebot/native_media.py)还要核对同一个 `trace_id` 的开始、结束和实际播放时长。缺少结束反馈时，不把它当作正常播完。播放期间主会话继续处理唤醒事件，新的唤醒会让旧回复的接话回调失效。
+
+这条路径只处理宿主提示音。点歌等技能仍使用自己的媒体播放能力，向宿主申请扬声器资源的方式不变。
+
 ### 30 秒从哪里算
 
 假设第 0 秒唤醒，第 1 秒原厂应答结束，接话期限先设到第 31 秒。第 12 秒收到完整的 VAD 尾帧，期限延到第 42 秒。第 20 秒播完回答，期限再延到第 50 秒。如果一直没有新分段，第 50 秒就退订 VAD，等待下一次唤醒。以上过程不用切换门控。
@@ -47,11 +71,11 @@ stateDiagram-v2
 
 房间里两个人轮流提问，甲唤醒后，乙的普通说话可以被过滤。乙随时可以自己说唤醒词，哪怕距离甲的唤醒只有几秒。原厂唤醒事件始终单独处理，旧方向不会挡住新唤醒。
 
-1. 在[配置文件](configuration.md#门控和交互语言)中把 `voice.directional_listening` 设为 `true`，重新启动生效。默认关闭，不启动额外采集。开启后，休眠时也会测向。为赶上第一次唤醒，[音频板上的临时进程](../src/botbuddy/integrations/primebot/direction_process.py)每次处理 40 毫秒的内置阵列信号，算出声音先后到达各麦克风的时间差。阵列音频不落盘、不离开音频板。部署在运控板时直接在本板读取测向结果。跨板运行时只传时间和时差向量。持续测向会占用额外的 CPU，可能增加待机功耗。
+1. 在[配置文件](configuration.md#门控和交互语言)中把 `voice.directional_listening` 设为 `true`，重新启动生效。默认关闭，不启动额外采集。开启后，休眠时也会测向。为赶上第一次唤醒，[运控板上的测向子进程](../src/botbuddy/integrations/primebot/direction_process.py)每次处理 40 毫秒的内置阵列信号，算出声音先后到达各麦克风的时间差。子进程只向本机主进程传递时间和时差向量。阵列音频不落盘、不上传。持续测向会额外占用 CPU，可能增加待机功耗。
 2. 原厂 `KwsResult` 给出唤醒角度，后续 `VadResult` 只有单声道音频。由于没有校准麦克风排列与角度的对应关系，[方向判断](../src/botbuddy/integrations/primebot/voice_direction.py)在全圆角度有效时，取本次唤醒前 0.95 秒内一致的时差做参照。这样无须假定哪个麦克风朝前，也不会用第一句普通说话选人。
 3. 每段结束时比较该段和唤醒词的时差分布。两边都稳定且明显不同时才丢弃这一段。其余按正常流程处理，只有通过的原厂语音进入 WAV。新唤醒先清除旧目标，超时清空方向记录，独占应用接管和宿主退出都会停止阵列进程。
 
-音频板需要匹配的 48 kHz 八通道内置源、`pactl`、`parec` 和 NumPy。缺设备、时钟不一致、角度未知、语句太短或反射太强时，可能退回普通收音。它不能辨别同方向的不同人，也不能把混在同一段里的两个人声分离。人或机器人明显转向后请重新唤醒。日志与复测步骤见[真机验收](voice-cutoff.md)。
+运控板需要匹配的 48 kHz 八通道内置源、`pactl`、`parec` 和 NumPy。缺设备、时钟不一致、角度未知、语句太短或反射太强时，可能退回普通收音。它不能辨别同方向的不同人，也不能把混在同一段里的两个人声分离。人或机器人明显转向后请重新唤醒。日志与复测步骤见[真机验收](voice-cutoff.md)。
 
 ### 技能交接
 

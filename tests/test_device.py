@@ -1,5 +1,4 @@
 """型号识别、部署位置与独立音频任务的语音调度。"""
-import contextlib
 from pathlib import Path
 import tempfile
 import threading
@@ -9,7 +8,6 @@ from unittest.mock import Mock, patch
 from botbuddy.config.storage import SetupError
 from botbuddy.core.engine import Context, execute, validate_plan
 from botbuddy.integrations.primebot import device
-from botbuddy.integrations.primebot.robot_audio import RobotAudio
 
 
 class DeviceTests(unittest.TestCase):
@@ -32,35 +30,6 @@ class DeviceTests(unittest.TestCase):
                 (root / name).write_text(value)
             with self.assertRaises(SetupError):
                 device.detect_device(root)
-
-    def test_local_audio_does_not_start_ssh_or_copy_files(self):
-        robot = RobotAudio.__new__(RobotAudio)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'audio.wav'
-            path.write_bytes(b'fixture')
-            with patch.object(device, 'audio_host', return_value='local'), \
-                    patch('botbuddy.integrations.primebot.robot_audio.audio_host', return_value='local'), \
-                    patch('botbuddy.integrations.primebot.robot_audio.subprocess.run') as run:
-                self.assertEqual(device.host_command(Path(directory), 'true'), ['bash', '-c', 'true'])
-                with robot.prepared_audio(path) as target:
-                    self.assertEqual(target, path.resolve())
-                run.assert_not_called()
-
-    def test_explicit_audio_host_is_not_forced_by_controller(self):
-        with patch.dict('os.environ', {'PRIMEBOT_AUDIO_HOST': 'local'}):
-            with patch.object(device, 'detect_device', side_effect=AssertionError('must not infer topology')):
-                self.assertEqual(device.audio_host(), 'local')
-        with patch.dict('os.environ', {'PRIMEBOT_AUDIO_HOST': 'run@robot.example'}):
-            self.assertEqual(device.audio_host(), 'run@robot.example')
-
-    def test_ros_host_command_uses_standard_sdk_for_both_models(self):
-        for series in ('T1', 'Q1'):
-            with patch.object(device, 'detect_device', return_value=device.Device(series, series, '0')), \
-                    patch.object(device, 'audio_host', return_value='local'):
-                command = device.host_command(Path('/tmp'), 'python3 -c pass', ros=True)[-1]
-                self.assertIn('/robot/software/interface/aimdk_msgs', command)
-                self.assertNotIn('/housekeeper/', command)
-                self.assertNotIn('/app_proxy/', command)
 
 
 class SpeakerSchedulingTests(unittest.TestCase):

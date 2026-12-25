@@ -44,7 +44,7 @@ class FrontendLockTests(unittest.TestCase):
             raise RuntimeError('fixture cleanup failure')
         audio = Mock(close=Mock(side_effect=close))
         with self.assertRaisesRegex(RuntimeError, 'fixture cleanup failure'):
-            with audio_session(self.runtime, lambda _: audio):
+            with audio_session(self.runtime, lambda: audio):
                 self.assertEqual(stat.S_IMODE(self.lock.stat().st_mode), 0o600)
         self.assertEqual({sig: signal.getsignal(sig) for sig in previous}, previous)
         with frontend_lock():

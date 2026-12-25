@@ -17,12 +17,11 @@ class AgentStartupTimingTests(unittest.TestCase):
     def test_ready_audio_services_do_not_require_discovery_sleep(self):
         from botbuddy.integrations.primebot.robot_audio import RobotAudio
         robot = RobotAudio.__new__(RobotAudio)
-        robot.node, robot.spin, robot.runtime = Mock(), Mock(), Path('/tmp')
+        robot.node, robot.spin = Mock(), Mock()
         services = NS(PlayMediaFile=type('PlayMediaFile', (), {}), StopTtsTraceId=type('StopTtsTraceId', (), {}))
         robot.node.create_client.return_value.wait_for_service.return_value = True
-        with patch.dict(sys.modules, {'aimdk_msgs.srv': services}), \
-                patch('botbuddy.integrations.primebot.robot_audio.soc0_connected', return_value=True):
-            self.assertTrue(all(robot.check().values()))
+        with patch.dict(sys.modules, {'aimdk_msgs.srv': services}):
+            self.assertEqual(robot.check(), {'play_service': True, 'stop_service': True})
         robot.spin.assert_not_called()
 
     def test_another_live_session_blocks_reentry_before_gate_changes(self):

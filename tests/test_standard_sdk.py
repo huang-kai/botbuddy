@@ -68,14 +68,3 @@ class RobotEnvironmentTests(unittest.TestCase):
             _, _, setup, script = self.fixture(Path(temp), 'Q1')
             setup.write_text('return 7\n')
             self.assertEqual(self.run_shell(script).returncode, 7)
-
-    def test_remote_environment_preserves_command_stdin(self):
-        from botbuddy.integrations.primebot.native_sdk import shell_environment
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            self.fixture(root, 'T1')
-            command = shell_environment().replace('/robot/', str(root)+'/').replace('/opt/ros/',str(root/'ros')+'/')
-            command += 'test "$STANDARD_PACKAGE_HOOK" = loaded || exit 9; cat'
-            result = subprocess.run(['bash','-c',command], input='caller stdin',capture_output=True,text=True,timeout=10)
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertEqual(result.stdout,'caller stdin')

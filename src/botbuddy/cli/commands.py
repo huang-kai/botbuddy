@@ -21,15 +21,15 @@ def dispatch_command(argv=None):
         epilog='日常使用：botbuddy start；首次配置：botbuddy onboard；查看子命令参数：<命令> --help')
     parser.add_argument('--version', action='version', version='BotBuddy ' + __version__)
     commands = parser.add_subparsers(dest='command', metavar='命令')
-    setup = commands.add_parser('onboard', help='配置机器人连接、模型服务、交互语言与音色、随包技能')
+    setup = commands.add_parser('onboard', help='配置模型服务、交互语言与音色、随包技能')
     setup.add_argument('--lang', choices=LANGUAGES, help='指定输入和回复语言后选择播报音色，默认普通话')
     update = commands.add_parser('update', help='检查并升级官方框架及已安装技能，保留配置和登录数据')
     update_mode = update.add_mutually_exclusive_group()
     update_mode.add_argument('--check', action='store_true', help='只检查版本和兼容性，不更改安装')
     update_mode.add_argument('--recover', action='store_true', help='恢复未完成升级，不联网')
     update.add_argument('--version', help='目标正式版本，例如 1.1.0；默认官方最新正式 Release')
-    start = commands.add_parser('start', help='启动平台，自动识别 T1/Q1 语音入口',
-        description='T1/Q1 默认使用原厂语音门控，WAV 直传百炼，默认普通话。覆盖全局规则，退出时请求全开和空规则。')
+    start = commands.add_parser('start', help='在 T1/Q1 运控板启动语音会话',
+        description='T1/Q1 仅在运控板（SoC 0）启动。使用原厂语音门控，WAV 直传百炼，默认普通话。覆盖全局规则，退出时请求全开和空规则。')
     start.add_argument('--lang', choices=LANGUAGES, help='指定本次输入语言提示和固定回复语言，允许混说。' +
                        '、'.join(code + ' ' + name for code, (name, _) in LANGUAGES.items()))
     start.add_argument('--sdk-bridge', choices=('botbuddy', 'native', 'off'), default='botbuddy',

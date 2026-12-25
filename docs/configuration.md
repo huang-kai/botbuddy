@@ -39,6 +39,8 @@
 
 ## 门控和交互语言
 
+`botbuddy start` 在运控板上读取本机的 `voice` 和百炼连接配置。语音会话使用 `qwen3.8-omni-flash` 理解录音，使用 `qwen-audio-3.1-tts-flash` 合成 16 kHz WAV。顶层的 `tts.model` 用于独立合成等入口，修改它不会切换对话音色。已有的 24 kHz 语音缓存仍可播放，详见[回复和播放流程](audio-flow.md#从回复文字到听见回答)。
+
 语音门控默认开启。第一次运行 `botbuddy onboard` 时，第二步默认选中普通话和龙安灵心。以后可以跳过模型服务配置，选择“修改交互语言或音色”，无需重填密钥。
 
 例如，使用 `botbuddy onboard --lang yue` 选许南川播报粤语，配置文件里会有下面的设置。手工编辑时把字段合并到现有的 `voice` 下。

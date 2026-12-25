@@ -35,10 +35,12 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh', directional
     from botbuddy.voice.audio import AudioOutput
     from botbuddy.config.models import load_voice_models
     from botbuddy.config.runtime import private_runtime
-    from botbuddy.integrations.primebot.robot_audio import audio_session, connect_soc0, check_cancel, AudioError
+    from botbuddy.integrations.primebot.robot_audio import audio_session, check_cancel, AudioError
     from botbuddy.integrations.primebot.sdk_bridge import SdkBridge
 
     device = detect_device()
+    if device.soc_index != '0':
+        raise AudioError('请在运控板（SoC 0）运行 botbuddy start。当前板未接管语音。')
     logger.info('ROBOT_VOICE %s %s', device.series, device.sku)
     llm_config, tts_config = load_voice_models(dialect)
     prompts = prompts_for(dialect)
@@ -46,19 +48,22 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh', directional
     context.runtime = private_runtime()
     context.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
     registry.prepare_voice(context)
-    connect_soc0(context.runtime)
     skill_context = {}
     logger.info('VOICE_OMNI %s %s', llm_config['model'], llm_config['dialect'])
     speech = SpeechCache(context.runtime / 'tts-cache', config=tts_config)
     with audio_session(context.runtime) as robot:
         status = robot.check()
-        required = {'play_service': '播放服务', 'stop_service': '停止播放服务',
-                    'soc0_ssh_connected': '跨板 SSH 连接'}
+        required = {'play_service': '播放服务', 'stop_service': '停止播放服务'}
         missing = [label for key, label in required.items() if not status[key]]
         if missing:
             raise AudioError('机器人音频接口未就绪：' + '、'.join(missing) + '。未设置语音门控。')
 
-        audio_output = AudioOutput(context.runtime, context.checkpoint)
+        def playback_checkpoint():
+            """播放节点负责等待，主节点只排空事件，避免积压的反馈被误判为提前停止。"""
+            context.checkpoint()
+            robot.spin(seconds=0)
+
+        audio_output = AudioOutput(playback_checkpoint)
         last_network_notice = None
 
         def speak(text, on_finished=None):
@@ -78,13 +83,10 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh', directional
                 for offset in range(0, len(text), 90):
                     check_cancel()
                     path = speech.prepare(text[offset:offset + 90])
-                    with measure('提示音传输与播放'):
+                    with measure('本机提示音播放'):
                         try:
-                            # 媒体执行器负责等待；宿主额外阻塞会延迟积压的开始反馈，误判播放时长。
-                            if on_finished is not None and offset + 90 >= len(text):
-                                audio_output.play(path, on_finished=on_finished, checkpoint=lambda: robot.spin(seconds=0))
-                            else:
-                                audio_output.play(path, checkpoint=lambda: robot.spin(seconds=0))
+                            last = offset + 90 >= len(text)
+                            audio_output.play(path, on_finished=on_finished if last else None)
                         except AudioError as error:
                             logger.error('AUDIO_ERROR %s', str(error))
                             raise

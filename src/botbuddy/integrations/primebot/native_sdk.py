@@ -1,4 +1,4 @@
-"""标准机载 SDK 的独立入口与远程命令环境；三个发行包保持同一约定。"""
+"""为本机独立启动入口加载原厂标准 SDK。"""
 import importlib.util
 import os
 from pathlib import Path
@@ -9,6 +9,7 @@ PREFIX = Path('/robot/software/interface/aimdk_msgs')
 
 
 def environment_script():
+    """定位随包安装的本机环境脚本。"""
     for parent in Path(__file__).resolve().parents:
         script = parent / 'scripts/robot_env.sh'
         if script.is_file():
@@ -16,12 +17,8 @@ def environment_script():
     raise RuntimeError('缺少随包标准 SDK 环境脚本。')
 
 
-def shell_environment():
-    # 在远程主机执行同一脚本，不依赖远端也安装了当前应用。
-    return 'source /dev/stdin <<\'PRIMEBOT_SDK_ENV\'\n' + environment_script().read_text() + '\nPRIMEBOT_SDK_ENV\n'
-
-
 def bootstrap():
+    """校验消息包来源，必要时先载入 SDK 再重启本进程。"""
     if not Path('/robot/data/info/series').is_file():
         return
     if os.environ.get('PRIMEBOT_STANDARD_SDK') == str(PREFIX):

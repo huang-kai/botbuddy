@@ -62,7 +62,7 @@ class WakeDirectionTests(unittest.TestCase):
             self.speech(17 + i * 3, 175)
             self.assertTrue(self.gate.accept(17 + i * 3, 17.6 + i * 3))
 
-    @unittest.skipIf(np is None, '阵列计算仅在有 NumPy 的音频板或开发环境运行')
+    @unittest.skipIf(np is None, '阵列计算仅在有 NumPy 的运控板或开发环境运行')
     def test_synthetic_array_rejects_opposite_and_ignores_reference_channels(self):
         """随机改变麦序和波形，回采通道加入强干扰，验证方向比对不依赖绝对北向。"""
         from botbuddy.integrations.primebot.direction_process import delays
@@ -83,7 +83,7 @@ class WakeDirectionTests(unittest.TestCase):
         self.assertIsNone(delays(bytes(1920 * 16)))
         self.assertIsNone(delays(rng.normal(0, 300, (1920, 8)).astype('<i2').tobytes()))
 
-    @unittest.skipIf(np is None, '需要 NumPy 运行模拟音频板进程')
+    @unittest.skipIf(np is None, '需要 NumPy 运行模拟运控板进程')
     def test_direction_worker_sends_only_measurements_and_exits_on_close(self):
         """以合成音源代替系统采集，让实际子进程通过管道输出时差并在关闭后退出。"""
         from botbuddy.integrations.primebot.direction_process import SOURCE
@@ -104,8 +104,8 @@ for i in range(50):
 """)
             sources.chmod(0o700)
             capture.chmod(0o700)
-            with patch.dict(os.environ, PRIMEBOT_AUDIO_HOST='local', PATH=directory + ':' + os.environ['PATH']):
-                self.gate.start(root)
+            with patch.dict(os.environ, PATH=directory + ':' + os.environ['PATH']):
+                self.gate.start()
                 proc = self.gate.process
                 try:
                     limit = time.monotonic() + 8

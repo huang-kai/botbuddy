@@ -98,7 +98,7 @@ class CutoffVoiceInput:
         if returning:
             self.set_mask(self.request.MASK_VAD)
             if self.direction:
-                self.direction.start(self.runtime)
+                self.direction.start()
         return self.generation
 
     def suspend_interaction(self, generation):
@@ -185,7 +185,7 @@ class CutoffVoiceInput:
             if self.direction:
                 # 等待阶段只测时差，首次唤醒才有同一时刻的方向参照。
                 self.direction.reset()
-                self.direction.start(self.runtime)
+                self.direction.start()
             self.opened_at_ns = self.robot.node.get_clock().now().nanoseconds
             self.phase = 'waiting'
 

@@ -9,7 +9,7 @@
 | 语音 | [普通话意图和槽位 Beta](mandarin-slots.md) | 从关客厅灯到执行的时序图、接入步骤、追问和实测 |
 | 设计 | [音频流程](audio-flow.md) | 唤醒词、VAD、30 秒计时、独占技能交还和异常恢复 |
 | 代码 | [项目结构](project-structure.md) | 代码模块与仓库目录职责 |
-| 使用 | [安装部署](installation.md) | 环境、单板与双板、SSH、向导、启动退出 |
+| 使用 | [安装部署](installation.md) | 运控板检查、安装、向导、启动退出 |
 | 使用 | [命令参考](commands.md) | 子命令与参数 |
 | 使用 | [配置说明](configuration.md) | 模型、环境变量、配置与日志路径 |
 | 使用 | [技能管理](skill-management.md) | 安装、替换、配置、启用、禁用、删除 |

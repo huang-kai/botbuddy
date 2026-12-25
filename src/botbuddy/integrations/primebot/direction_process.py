@@ -1,4 +1,4 @@
-"""在音频板就地测量内置阵列的到达时差。每次只处理 40 毫秒，标准输出不含音频。"""
+"""在运控板就地测量内置阵列的到达时差。每次只处理 40 毫秒，标准输出不含音频。"""
 import os
 import select
 import subprocess
@@ -41,7 +41,7 @@ def delays(frame):
 
 
 def main():
-    """只读内置 8 通道源，跨板连接断开时立即释放自己的采集进程。"""
+    """只读内置 8 通道源，父进程关闭管道时立即释放自己的采集进程。"""
     sources = subprocess.check_output(['pactl', 'list', 'short', 'sources'], text=True, timeout=3)
     if not any(row.split()[1:6] == [SOURCE, 'PipeWire', 's16le', '8ch', '48000Hz']
                for row in sources.splitlines()):

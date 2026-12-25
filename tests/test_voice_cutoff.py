@@ -207,7 +207,7 @@ class CutoffTests(unittest.TestCase):
         mic.close()
         start.assert_not_called()
         mic = self.microphone(directional=True)
-        start.assert_called_once_with(self.runtime)
+        start.assert_called_once_with()
         self.assertEqual(self.requests[-1], (7, []))
         with patch.object(mic.direction, 'close', wraps=mic.direction.close) as close:
             self.open_window(mic)
@@ -219,7 +219,7 @@ class CutoffTests(unittest.TestCase):
             close.assert_called_once()
             start.reset_mock()
             mic.reset_interaction(generation)
-            start.assert_called_once_with(self.runtime)
+            start.assert_called_once_with()
             mic.close()
             self.assertEqual(close.call_count, 2)
 
@@ -228,7 +228,7 @@ class CutoffTests(unittest.TestCase):
         """切换实际唤醒角度后，过滤旧声源，过期回调和重复唤醒不改变新方向。"""
         from test_voice_direction import heading
         mic = self.microphone(directional=True)
-        start.assert_called_once_with(self.runtime)
+        start.assert_called_once_with()
         def frames(angle):
             """合成一次说话结束之前的方向序列。"""
             for n in range(10):
@@ -704,7 +704,7 @@ class CutoffTests(unittest.TestCase):
                     self.now += .45
         events = iter([*inputs, 'stop'])
         robot.spin = spin
-        robot.check = lambda: dict(play_service=True, stop_service=True, soc0_ssh_connected=True)
+        robot.check = lambda: dict(play_service=True, stop_service=True)
         played = []
         def play(path, on_finished=None, **kwargs):
             """记录模拟播报并触发完成回调。"""
@@ -720,7 +720,6 @@ class CutoffTests(unittest.TestCase):
             stack.enter_context(patch('botbuddy.config.runtime.private_runtime', return_value=self.runtime))
             stack.enter_context(patch('botbuddy.integrations.primebot.device.detect_device',
                                       return_value=NS(series='Q1', sku='fixture', soc_index='0')))
-            stack.enter_context(patch('botbuddy.integrations.primebot.robot_audio.connect_soc0'))
             stack.enter_context(patch('botbuddy.integrations.primebot.robot_audio.audio_session',
                                       return_value=contextlib.nullcontext(robot)))
             stack.enter_context(patch('botbuddy.voice.audio.AudioOutput',

@@ -154,21 +154,6 @@ class InstallContractTests(unittest.TestCase):
         self.assertEqual(release_url('1.3.0', 'release.json'),
                          'https://github.com/huang-kai/botbuddy/releases/download/v1.3.0/release.json')
 
-    def test_ssh_config_keeps_peer_hosts_and_only_one_managed_entry(self):
-        """重复配置只替换自己的段落，不影响其他 Host。"""
-        from botbuddy.integrations.primebot.ssh_setup import configure_host, managed_key
-        directory = self.root / '.ssh'
-        directory.mkdir()
-        path = directory / 'config'
-        path.write_text('Host example\n')
-        host = 'run@10.1.1.100'
-        key = managed_key(host)
-        self.assertEqual(key.parent, directory / 'botbuddy')
-        configure_host(host, key)
-        configure_host(host, key)
-        self.assertEqual(path.read_text().count(str(key)), 1)
-        self.assertIn('Host example', path.read_text())
-
 
 if __name__ == '__main__':
     unittest.main()
