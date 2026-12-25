@@ -176,8 +176,7 @@ class BridgeTests(unittest.TestCase):
 
     def listening_mic(self):
         mic = CutoffVoiceInput(None, NS(node=self.node))
-        mic.request = NS(MASK_KWS=3, MASK_VAD=7)
-        mic.set_mask = Mock()
+        mic.set_vad = Mock()
         mic.deadline = float('inf')
         mic.listen(0)
         return mic

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from botbuddy.paths import data_directory, environment
+from botbuddy.paths import data_directory
 
 START = '# >>> BotBuddy PATH >>>'
 END = '# <<< BotBuddy PATH <<<'
@@ -232,7 +232,7 @@ def install(home):
 
 
 def main():
-    """解析安装选项，确定目标板并在首次安装后按需运行向导。"""
+    """只在执行命令的板上安装，首次安装后按需启动本地向导。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--home', type=Path, default=None,
                         help='统一应用目录，含源码、bin、skills 和配置，默认 ~/.botbuddy')
@@ -241,13 +241,13 @@ def main():
     args = parser.parse_args()
     launcher = None
     try:
-        from botbuddy.tools.board_install import installation_board, install_on_brain
-        requested_home = args.home
+        from botbuddy.integrations.primebot.ssh_setup import local_identity
         args.home = args.home or data_directory()
         existing = (args.home.expanduser() / 'main.py').is_file()
-        board = None if existing else installation_board()
-        if board is not None:
-            return install_on_brain(board, requested_home or environment('HOME'), args.no_onboard)
+        identity = local_identity()
+        if identity:
+            board = '运控板' if identity['soc_index'] == '0' else '大脑板'
+            print(f'将在当前 {identity["series"]} {board}上安装 BotBuddy。', flush=True)
         launcher = install(args.home)
         if args.shell_env_file is not None:
             args.shell_env_file.write_text(str(launcher.parent / 'env.sh') + '\n')

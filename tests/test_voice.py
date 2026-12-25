@@ -69,8 +69,7 @@ class DialogueTests(unittest.TestCase):
     def test_immediate_answer_during_audio_cleanup_needs_no_wake(self):
         node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1)))
         mic = CutoffVoiceInput(None, SimpleNamespace(node=node))
-        mic.request = SimpleNamespace(MASK_VAD=7)
-        mic.set_mask = Mock()
+        mic.set_vad = Mock()
         mic.deadline = float('inf')
         player = self.prompt_player()
         @contextlib.contextmanager
@@ -147,8 +146,9 @@ class DialogueTests(unittest.TestCase):
         microphones = []
         class Microphone(CutoffVoiceInput):
             def start(self):
-                self.request = SimpleNamespace(MASK_KWS=3, MASK_VAD=7)
+                self.request = SimpleNamespace(MASK_VAD=7)
                 self.set_mask = Mock()
+                self.set_vad = Mock()
                 microphones.append(self)
                 self.wait_for_listening(self.generation)
             def check_health(self):

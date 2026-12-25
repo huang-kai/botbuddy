@@ -1,4 +1,4 @@
-"""T1 / Q1 原厂门控。ROS 回调只记事件，切换档位由主循环执行。"""
+"""T1 / Q1 固定原厂门控 7，通过订阅和退订 VAD 控制对话窗口。"""
 import logging
 import queue
 import threading
@@ -25,7 +25,7 @@ def cutoff_types():
         request = SetVoiceCutoff.Request()
         header = SetVoiceCutoff.Response().header
         header.header.code, header.status.value
-        if (request.MASK_KWS, request.MASK_VAD, request.MASK_ALL) != (3, 7, 63):
+        if (request.MASK_VAD, request.MASK_ALL) != (7, 63):
             raise AttributeError()
         if (VadResult.BOS, VadResult.CONTINUE, VadResult.EOS) != (1, 2, 3):
             raise AttributeError()
@@ -38,7 +38,7 @@ def cutoff_types():
             stamp_ns(message)
             for field in fields:
                 getattr(message, field)
-        request.mask, request.rules = request.MASK_KWS, []
+        request.mask, request.rules = request.MASK_VAD, []
     except (ImportError, AttributeError, TypeError, AssertionError):
         raise AudioError('机载 SDK 缺少兼容的 SetVoiceCutoff、KwsResult、TtsResult 或 VadResult，未接管语音。') from None
     return SetVoiceCutoff, KwsResult, TtsResult, VadResult
@@ -62,6 +62,7 @@ class CutoffVoiceInput:
         self.generation = 0
         self.error = self.buffer = None
         self.subscriptions = []
+        self.vad_subscription = None
         self.phase = 'muted'
         self.deadline = self.last_health_check = 0
         self.client = self.mask = self.wake = None
@@ -82,7 +83,7 @@ class CutoffVoiceInput:
             self.error = AudioError('原厂语音事件积压，停止本次会话。')
 
     def reset_interaction(self, generation):
-        """使旧事件失效，独占应用交还资源时强制重写唤醒档位。"""
+        """使旧事件失效，独占应用交还资源时重新确认门控 7。"""
         if not self.current(generation):
             return self.generation
         # 独占技能可能改变全局门控，交还时重新写入，不能沿用宿主缓存。
@@ -95,7 +96,7 @@ class CutoffVoiceInput:
             except queue.Empty:
                 break
         if returning:
-            self.set_mask(self.request.MASK_KWS, force=True)
+            self.set_mask(self.request.MASK_VAD)
             if self.direction:
                 self.direction.start(self.runtime)
         return self.generation
@@ -105,25 +106,25 @@ class CutoffVoiceInput:
         if self.current(generation):
             self.reset_interaction(generation)
             self.phase = 'exclusive'
-            self.set_mask(self.request.MASK_KWS)
+            self.set_vad(False)
             if self.direction:
                 self.direction.close()
         return self.generation
 
     def start(self):
-        """检查服务和恢复记录，订阅唤醒、原厂应答与分段后进入等待状态。"""
+        """确认原厂服务就绪，启动时只订阅唤醒与应答，不接收语音帧。"""
         for name in ('agent_mode.json', 'agent_one_turn.json', 'agent_voice_probe.json',
                      'agent_sdk_dependency_probe.json'):
             if (self.runtime / name).exists():
                 raise AudioError(f'存在未完成的原厂模式恢复记录 {name}，请先用原工具恢复。')
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-        service, kws, tts, vad = cutoff_types()
+        service, kws, tts, self.vad_type = cutoff_types()
         self.request = service.Request
         self.client = self.robot.node.create_client(service, CUTOFF)
-        qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
-        for kind, topic, callback in ((kws, KWS, self.on_wake), (tts, TTS, self.on_reply),
-                                      (vad, VAD, self.on_audio)):
-            self.subscriptions.append(self.robot.node.create_subscription(kind, topic, callback, qos))
+        self.qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT,
+                              durability=DurabilityPolicy.VOLATILE)
+        for kind, topic, callback in ((kws, KWS, self.on_wake), (tts, TTS, self.on_reply)):
+            self.subscriptions.append(self.robot.node.create_subscription(kind, topic, callback, self.qos))
         deadline = time.monotonic() + 15
         while not self.client.service_is_ready() or any(
                 self.robot.node.count_publishers(topic) == 0 for topic in (KWS, VAD)):
@@ -131,12 +132,33 @@ class CutoffVoiceInput:
                 raise AudioError('语音门控服务或唤醒、VAD 话题未就绪，未接管语音。')
             self.robot.spin()
         check_cancel()
+        self.set_mask(self.request.MASK_VAD)
         self.wait_for_listening(self.generation)
 
-    def set_mask(self, mask, *, force=False):
-        """用空规则写全局档位，区分明确拒绝与结果未知，保留退出时的恢复责任。"""
-        if self.mask == mask and not force:
+    def set_vad(self, enabled):
+        """只在窗口开关时改变 VAD 订阅，重复唤醒复用已有订阅。"""
+        if enabled == (self.vad_subscription is not None):
             return
+        try:
+            if enabled:
+                def receive(msg):
+                    """只处理当前订阅的帧，隔离上个窗口迟到的无时间戳消息。"""
+                    if self.vad_subscription is subscription:
+                        self.on_audio(msg)
+                subscription = self.robot.node.create_subscription(self.vad_type, VAD, receive, self.qos)
+                self.vad_subscription = subscription
+            else:
+                if self.robot.node.destroy_subscription(self.vad_subscription) is False:
+                    raise AudioError('节点未能释放订阅。')
+                self.vad_subscription = None
+        except Exception as error:
+            self.phase, self.buffer = 'muted', None
+            self.error = AudioError(f'原厂 VAD {"订阅" if enabled else "退订"}失败：{error}')
+            raise self.error from error
+        logger.info('VOICE_VAD %s', 'subscribed' if enabled else 'unsubscribed')
+
+    def set_mask(self, mask):
+        """用空规则写全局档位，区分明确拒绝与结果未知，保留退出时的恢复责任。"""
         request = self.request()
         request.mask, request.rules = mask, []
         self.owned = True
@@ -154,12 +176,12 @@ class CutoffVoiceInput:
         logger.info('VOICE_CUTOFF mask=%d', mask)
 
     def wait_for_listening(self, generation):
-        """关闭分句，清除计时和半句音频，等待新的原厂唤醒事件。"""
+        """退订分段并清空接话窗口，门控和唤醒词订阅保持不变。"""
         if self.current(generation) and self.phase not in ('waiting', 'exclusive'):
             self.phase = 'muted'
-            self.wake = self.buffer = None
+            self.wake = self.buffer = self.merge_until = None
             self.deadline, self.spoken_at = 0, None
-            self.set_mask(self.request.MASK_KWS)
+            self.set_vad(False)
             if self.direction:
                 # 等待阶段只测时差，首次唤醒才有同一时刻的方向参照。
                 self.direction.reset()
@@ -184,7 +206,7 @@ class CutoffVoiceInput:
             self.deadline = time.monotonic() + WINDOW_SECONDS
 
     def listen(self, generation, *, reset_deadline=True, opened_at_ns=0):
-        """从最后一次播报完成开始计时，未播报的噪声沿用此前的截止时间。"""
+        """播报完成后重新计时，未播报时沿用最近一次有效分段的截止时间。"""
         if self.error:
             raise self.error
         if not self.current(generation) or self.phase in ('waiting', 'waking', 'exclusive'):
@@ -196,15 +218,16 @@ class CutoffVoiceInput:
             self.wait_for_listening(generation)
             self.emit('timeout')
             return
+        # 独占技能归还后若还有接话时间，在提问播完时恢复分段订阅。
+        self.set_vad(True)
         self.opened_at_ns = opened_at_ns or self.robot.node.get_clock().now().nanoseconds
         self.phase = 'listening'
-        self.set_mask(self.request.MASK_VAD)
 
     def on_wake(self, msg):
         """新唤醒撤销半句和待合并音频，防止把唤醒词本身作为用户指令。"""
         if self.closed.is_set() or self.error or self.phase == 'exclusive':
             return
-        if self.phase == 'muted' and (not self.deadline or self.mask != self.request.MASK_VAD):
+        if self.phase == 'muted' and (not self.deadline or self.vad_subscription is None):
             return
         stamp = stamp_ns(msg)
         if (not msg.keyword.strip() or not msg.event_id or msg.event_id in self.recent_wakes
@@ -221,6 +244,7 @@ class CutoffVoiceInput:
             self.direction.follow(self.opened_at_ns / 1e9, getattr(msg, 'doa', 0), getattr(msg, 'doa_mode', 0))
         self.woke_at, self.reply_state, self.reply_end_ns = time.monotonic(), 0, 0
         self.deadline = self.woke_at + WINDOW_SECONDS
+        self.set_vad(True)
 
     def on_reply(self, msg):
         """只跟踪本次唤醒的原厂应答，迟到的开始消息不能推翻终态。"""
@@ -237,8 +261,7 @@ class CutoffVoiceInput:
                 self.deadline = max(self.woke_at, finished) + WINDOW_SECONDS
 
     def check_wake_reply(self):
-        """唤醒即开 VAD，等匹配应答结束才接收。已开播却丢失结束事件时回待机。"""
-        self.set_mask(self.request.MASK_VAD)
+        """匹配应答结束后接收新语句。已开播却丢失结束事件时退订并休眠。"""
         elapsed = time.monotonic() - self.woke_at
         if self.reply_state < 2:
             if elapsed < (WINDOW_SECONDS if self.reply_state else WAKE_REPLY_WAIT):
@@ -315,7 +338,10 @@ class CutoffVoiceInput:
                     del self.buffer[self.segment_offset:]
                     self.segments -= 1
                     self.last_packet_at = self.previous_end
-            self.merge_until = min(self.last_packet_at + MERGE_SECONDS, self.deadline)
+            # 一段话可跨过原来的截止时间。等尾帧通过完整性和方向检查后再续时。
+            if self.buffer:
+                self.deadline = self.last_packet_at + WINDOW_SECONDS
+            self.merge_until = self.last_packet_at + MERGE_SECONDS
 
     def check_health(self):
         """由主线程处理唤醒、断帧和静默超时，并定期确认原厂接口仍在线。"""
@@ -350,11 +376,14 @@ class CutoffVoiceInput:
         try:
             self.closed.set()
             self.buffer = None
-            for subscription in self.subscriptions:
-                self.robot.node.destroy_subscription(subscription)
-            self.subscriptions.clear()
-            if self.direction:
-                self.direction.close()
+            try:
+                self.set_vad(False)
+            finally:
+                for subscription in self.subscriptions:
+                    self.robot.node.destroy_subscription(subscription)
+                self.subscriptions.clear()
+                if self.direction:
+                    self.direction.close()
         finally:
             if self.client is not None:
                 try:

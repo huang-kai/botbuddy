@@ -1,7 +1,6 @@
-"""固定 IP 分流、跨板安装和持久认证；全部使用本地夹具，不连接机器人。"""
+"""本板安装和按需配置跨板语音连接；全部使用本地夹具，不连接机器人。"""
 from contextlib import nullcontext, redirect_stdout
 import io
-import json
 import os
 from pathlib import Path
 import shlex
@@ -9,49 +8,37 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, call, patch
-import zipfile
+from unittest.mock import Mock, patch
 
 from botbuddy.cli import onboarding
 from botbuddy.config.storage import SetupError
 from botbuddy.integrations.primebot import ssh_setup
 from botbuddy.integrations.primebot.robot_audio import ssh_options
-from botbuddy.tools import board_install, install
+from botbuddy.tools import install
 
 ROOT = Path(__file__).resolve().parents[1]
+MOTION_HOST = 'run@10.1.1.100'
 
 
 class BoardTests(unittest.TestCase):
-    def test_probe_retries_then_detects_brain_without_authentication(self):
-        with patch.object(board_install.socket, 'create_connection',
-                          side_effect=[TimeoutError, ConnectionRefusedError, nullcontext()]) as connect, \
-                patch.object(board_install.time, 'sleep'):
-            self.assertTrue(board_install.brain_available())
-        self.assertEqual(connect.call_count, 3)
-        connect.assert_called_with(('10.1.1.101', 22), timeout=2)
-
-    def test_probe_has_bounded_attempts_when_brain_is_absent(self):
-        with patch.object(board_install.socket, 'create_connection', side_effect=TimeoutError) as connect, \
-                patch.object(board_install.time, 'sleep'):
-            self.assertFalse(board_install.brain_available())
-        self.assertEqual(connect.call_count, 3)
-
-    def test_t1_and_q1_use_same_auto_routing(self):
+    def test_first_install_always_uses_current_board_without_network_probe(self):
+        """四种机型与板号组合都只安装到本机并运行本地向导。"""
         for series in ('T1', 'Q1'):
-            for soc, reachable, remote in [('0', True, True), ('0', False, False), ('1', False, False)]:
-                identity = dict(series=series, sku='test', soc_index=soc)
-                with self.subTest(series=series, soc=soc, reachable=reachable), \
-                        patch.object(board_install, 'local_identity', return_value=identity), \
-                        patch.object(board_install, 'brain_available', return_value=reachable) as probe, \
-                        redirect_stdout(io.StringIO()):
-                    self.assertEqual(board_install.installation_board(), identity if remote else None)
-                    self.assertEqual(probe.call_count, int(soc == '0'))
-
-    def test_development_machine_never_probes_robot_network(self):
-        with patch.object(board_install, 'local_identity', return_value=None), \
-                patch.object(board_install, 'brain_available') as probe:
-            self.assertIsNone(board_install.installation_board())
-        probe.assert_not_called()
+            for soc in ('0', '1'):
+                with self.subTest(series=series, soc=soc), tempfile.TemporaryDirectory() as temp:
+                    home = Path(temp) / 'buddy'
+                    launcher = home / 'bin/botbuddy'
+                    for name, value in dict(series=series, sku='test', soc_index=soc).items():
+                        (Path(temp) / name).write_text(value)
+                    with patch.object(sys, 'argv', ['install.py', '--home', str(home)]), \
+                            patch.object(ssh_setup, 'INFO_ROOT', Path(temp)), \
+                            patch('socket.create_connection', side_effect=AssertionError('不能探测其他板卡')), \
+                            patch.object(install, 'install', return_value=launcher) as local, \
+                            patch.object(subprocess, 'call', return_value=0) as wizard, \
+                            redirect_stdout(io.StringIO()):
+                        self.assertEqual(install.main(), 0)
+                    local.assert_called_once_with(home)
+                    wizard.assert_called_once_with([str(launcher), 'onboard'])
 
     def test_invalid_robot_identity_is_not_treated_as_development_machine(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(ssh_setup, 'INFO_ROOT', Path(temp)):
@@ -64,89 +51,7 @@ class BoardTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 ssh_setup.local_identity()
 
-    def test_remote_install_resolves_default_home_on_destination_before_local_writes(self):
-        identity = dict(series='T1', soc_index='0')
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ), \
-                patch.object(sys, 'argv', ['installer', '--shell-env-file', temp + '/result']), \
-                patch.object(board_install, 'installation_board', return_value=identity), \
-                patch.object(board_install, 'install_on_brain', return_value=0) as remote, \
-                patch.object(install, 'install') as local:
-            os.environ.pop('BOTBUDDY_HOME', None)
-            self.assertEqual(install.main(), 0)
-            remote.assert_called_once_with(identity, None, False)
-            local.assert_not_called()
-            self.assertFalse((Path(temp) / 'result').exists())
-
-    def test_authentication_failure_never_falls_back_to_local_install(self):
-        with patch.object(sys, 'argv', ['installer']), \
-                patch.object(board_install, 'installation_board', return_value={'series': 'Q1'}), \
-                patch.object(board_install, 'install_on_brain', side_effect=RuntimeError('认证失败')), \
-                patch.object(install, 'install') as local, patch('sys.stderr', new=io.StringIO()):
-            self.assertEqual(install.main(), 1)
-        local.assert_not_called()
-
-    def test_relay_transfers_only_package_files_and_runs_wizard_on_brain(self):
-        seen = []
-        def run(args, **kwargs):
-            seen.append(args)
-            if kwargs.get('stdin'):
-                with zipfile.ZipFile(kwargs['stdin']) as archive:
-                    names = archive.namelist()
-                self.assertIn('main.py', names)
-                self.assertIn('src/botbuddy/tools/board_install.py', names)
-                self.assertNotIn('cfg/providers.yaml', names)
-                self.assertFalse(any(name.startswith(('.git/', 'runtime/', 'data/', 'skills/')) for name in names))
-                code = shlex.split(args[-1])[-1]
-                # 只从生成的 Python 常量中读取目录名。
-                import ast
-                tree = ast.parse(code)
-                name = tree.body[2].value.right.value
-                return subprocess.CompletedProcess(args, 0, ('/home/run/' + name + '\n').encode())
-            return subprocess.CompletedProcess(args, 0)
-        with patch.object(board_install, 'ssh_session', return_value=nullcontext(['ssh', '-S', 'test-socket'])), \
-                patch.object(board_install, 'remote_identity') as identity, \
-                patch.object(board_install, 'pair_boards') as pair, \
-                patch.object(board_install.subprocess, 'run', side_effect=run), \
-                patch.object(board_install.sys.stdin, 'isatty', return_value=True), \
-                redirect_stdout(io.StringIO()):
-            self.assertEqual(board_install.install_on_brain({'series': 'Q1'}, Path('~/Buddy with space'), False), 0)
-        self.assertEqual(identity.call_args.args[2], {'series': 'Q1', 'soc_index': '1'})
-        pair.assert_called_once()
-        interactive = next(command for command in seen if '-tt' in command)
-        script = shlex.split(interactive[-1])[-1]
-        self.assertIn("'~/Buddy with space'", script)
-        self.assertIn('exec bash -l', script)
-        self.assertNotIn('--no-onboard', script)
-        self.assertTrue(all('run@10.1.1.101' in command for command in seen))
-
-    def test_remote_identity_mismatch_does_not_transfer_or_install(self):
-        with patch.object(board_install, 'ssh_session', return_value=nullcontext(['ssh'])), \
-                patch.object(board_install, 'remote_identity', side_effect=RuntimeError('身份不符')), \
-                patch.object(board_install.subprocess, 'run') as run:
-            with self.assertRaises(RuntimeError):
-                board_install.install_on_brain({'series': 'T1'}, Path('~/.botbuddy'), True)
-        run.assert_not_called()
-
-    def test_failed_remote_install_keeps_source_and_never_opens_completion_shell(self):
-        def run(args, **kwargs):
-            if kwargs.get('stdin'):
-                import ast
-                code = ast.parse(shlex.split(args[-1])[-1])
-                name = code.body[2].value.right.value
-                return subprocess.CompletedProcess(args, 0, ('/home/run/' + name + '\n').encode())
-            self.assertIn('--no-onboard', args[-1])
-            self.assertNotIn('exec bash', args[-1])
-            return subprocess.CompletedProcess(args, 1)
-        with patch.object(board_install, 'ssh_session', return_value=nullcontext(['ssh'])), \
-                patch.object(board_install, 'remote_identity'), \
-                patch.object(board_install.subprocess, 'run', side_effect=run) as calls, \
-                patch.object(board_install.sys.stdin, 'isatty', return_value=False), \
-                redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(board_install.install_on_brain({'series': 'T1'}, Path('~/.botbuddy'), True), 1)
-        self.assertEqual(calls.call_count, 2, '失败时不能清理远程安装源')
-        self.assertIn('安装源保留', output.getvalue())
-
-    def test_sourced_remote_installer_does_not_load_old_motion_board_environment(self):
+    def test_install_without_env_result_does_not_load_an_old_launcher(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
             old = home / '.botbuddy/bin'
@@ -162,9 +67,9 @@ class BoardTests(unittest.TestCase):
                                      'test', str(ROOT)], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_board_detection_loads_before_third_party_dependencies_are_installed(self):
+    def test_installer_loads_before_third_party_dependencies_are_installed(self):
         code = ('import sys; sys.path.insert(0, sys.argv[1]); '
-                'from botbuddy.tools import board_install; assert "yaml" not in sys.modules')
+                'from botbuddy.tools import install; from botbuddy.integrations.primebot import ssh_setup; assert "yaml" not in sys.modules')
         result = subprocess.run([sys.executable, '-S', '-c', code, str(ROOT / 'src')], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -219,8 +124,8 @@ class SSHSetupTests(unittest.TestCase):
                 patch.object(ssh_setup.subprocess, 'run', side_effect=[
                 subprocess.CompletedProcess([], 0), subprocess.CalledProcessError(255, 'ssh'),
                 subprocess.CompletedProcess([], 0)]) as run:
-            with self.assertRaisesRegex(RuntimeError, '不会改为'):
-                with ssh_setup.ssh_session(ssh_setup.BRAIN_HOST, '大脑板'):
+            with self.assertRaisesRegex(RuntimeError, '运控板连接或操作失败'):
+                with ssh_setup.ssh_session(MOTION_HOST, '运控板'):
                     self.fail('failed master must not be used')
         self.assertIn('StrictHostKeyChecking=accept-new', run.call_args_list[0].args[0])
         self.assertNotIn('input', run.call_args_list[0].kwargs)
@@ -229,7 +134,7 @@ class SSHSetupTests(unittest.TestCase):
 
     def test_passwordless_probe_cannot_reuse_a_password_master(self):
         with patch.object(ssh_setup.subprocess, 'run', return_value=subprocess.CompletedProcess([], 255)) as run:
-            self.assertFalse(ssh_setup.passwordless(ssh_setup.MOTION_HOST))
+            self.assertFalse(ssh_setup.passwordless(MOTION_HOST))
         args = run.call_args.args[0]
         self.assertEqual(args[args.index('-S') + 1], 'none')
         self.assertIn('BatchMode=yes', args)
@@ -240,81 +145,10 @@ class SSHSetupTests(unittest.TestCase):
                 patch.object(ssh_setup, 'remote_identity') as identity, \
                 patch.object(ssh_setup, 'ssh_session') as session, \
                 patch.object(ssh_setup, 'configure_host') as config:
-            ssh_setup.setup_voice_ssh(ssh_setup.MOTION_HOST, {'series': 'T1'}, Mock())
+            ssh_setup.setup_voice_ssh(MOTION_HOST, {'series': 'T1'}, Mock())
         identity.assert_called_once()
         session.assert_not_called()
         config.assert_not_called()
-
-    @patch.object(ssh_setup.pwd, 'getpwuid', return_value=Mock(pw_name='run'))
-    def test_pairing_reuses_working_directions_without_generating_keys(self, _user):
-        with patch.object(ssh_setup, 'passwordless', return_value=True), \
-                patch.object(ssh_setup, 'remote_pair_step', return_value='') as reverse, \
-                patch.object(ssh_setup, 'managed_key') as key, \
-                patch.object(ssh_setup, 'add_peer_key') as add:
-            ssh_setup.pair_boards(['ssh'], '/stage')
-        reverse.assert_called_once_with(['ssh'], '/stage', 'pair', '')
-        key.assert_not_called()
-        add.assert_not_called()
-
-    @patch.object(ssh_setup.pwd, 'getpwuid', return_value=Mock(pw_name='run'))
-    def test_pairing_exchanges_only_public_keys_after_password_login(self, _user):
-        peer = 'ssh-ed25519 AAAApeer'
-        with patch.object(ssh_setup, 'passwordless', return_value=False), \
-                patch.object(ssh_setup, 'managed_key', return_value=Path('/private/key')), \
-                patch.object(ssh_setup, 'public_key', return_value='ssh-ed25519 AAAAlocal'), \
-                patch.object(ssh_setup, 'remote_pair_step', return_value=peer) as reverse, \
-                patch.object(ssh_setup, 'verify_key') as verify, \
-                patch.object(ssh_setup, 'add_peer_key') as add:
-            ssh_setup.pair_boards(['ssh'], '/stage')
-        self.assertEqual(reverse.call_args_list, [call(['ssh'], '/stage', 'pair', 'ssh-ed25519 AAAAlocal'),
-                                                 call(['ssh'], '/stage', 'verify')])
-        verify.assert_called_once_with(ssh_setup.BRAIN_HOST, Path('/private/key'))
-        add.assert_called_once_with(peer, ssh_setup.BRAIN_HOST)
-
-    def test_fresh_pair_reuses_both_keys_on_retry(self):
-        # 两个独立用户目录，真实生成密钥、设置文件权限并追加公钥。
-        with tempfile.TemporaryDirectory() as temp:
-            motion = Path(temp) / 'motion'
-            brain = Path(temp) / 'brain'
-            motion.mkdir()
-            brain.mkdir()
-            brain_ssh = brain / '.ssh'
-            brain_ssh.mkdir(mode=0o700)
-            original = '# existing authorization\n'
-            (brain_ssh / 'authorized_keys').write_text(original)
-            (brain_ssh / 'authorized_keys').chmod(0o444)
-
-            def can_connect(host, options=()):
-                source, target = (motion, brain) if host == ssh_setup.BRAIN_HOST else (brain, motion)
-                key = source / '.ssh/botbuddy' / ('id_ed25519_' + host.replace('@', '_'))
-                if not key.is_file():
-                    return False
-                if not options:
-                    config = source / '.ssh/config'
-                    if not config.is_file() or str(key) not in config.read_text():
-                        return False
-                authorized = target / '.ssh/authorized_keys'
-                return authorized.exists() and ssh_setup.public_key(key).split()[1] in authorized.read_text()
-
-            def on_brain(ssh, remote, step, public=''):
-                with patch.object(Path, 'home', return_value=brain), patch.object(sys, 'stdin', io.StringIO(public)):
-                    if step == 'pair':
-                        return ssh_setup.brain_pair_key()
-                    self.assertEqual(step, 'verify')
-                    ssh_setup.verify_key(ssh_setup.MOTION_HOST, ssh_setup.managed_key(ssh_setup.MOTION_HOST))
-                    return ''
-
-            with patch.object(Path, 'home', return_value=motion), \
-                    patch.object(ssh_setup.pwd, 'getpwuid', return_value=Mock(pw_name='run')), \
-                    patch.object(ssh_setup, 'passwordless', side_effect=can_connect), \
-                    patch.object(ssh_setup, 'remote_pair_step', side_effect=on_brain):
-                ssh_setup.pair_boards(['ssh'], '/stage')
-                paths = [p for board in (brain, motion) for p in (board / '.ssh').rglob('*') if p.is_file()]
-                first = {p: p.read_bytes() for p in paths}
-                ssh_setup.pair_boards(['ssh'], '/stage')
-                self.assertTrue(all(p.read_bytes() == contents for p, contents in first.items()))
-            self.assertTrue((brain_ssh / 'authorized_keys').read_text().startswith(original + 'from="10.1.1.100",restrict,pty '))
-            self.assertIn('from="10.1.1.101",restrict ', (motion / '.ssh/authorized_keys').read_text())
 
     def test_host_config_is_idempotent_preserves_user_settings_and_scopes_key(self):
         with tempfile.TemporaryDirectory(prefix='pb config ') as temp, patch.object(Path, 'home', return_value=Path(temp)):
@@ -325,9 +159,9 @@ class SSHSetupTests(unittest.TestCase):
             target.write_text(original)
             (directory / 'config').symlink_to(target)
             key = directory / 'botbuddy' / 'id_ed25519'
-            ssh_setup.configure_host(ssh_setup.MOTION_HOST, key)
+            ssh_setup.configure_host(MOTION_HOST, key)
             first = target.read_text()
-            ssh_setup.configure_host(ssh_setup.MOTION_HOST, key)
+            ssh_setup.configure_host(MOTION_HOST, key)
             self.assertEqual(target.read_text(), first)
             self.assertIn(original, first)
             self.assertTrue((directory / 'config').is_symlink())
@@ -350,12 +184,12 @@ class SSHSetupTests(unittest.TestCase):
                 return actual_run([sys.executable, *command[1:]], env=dict(os.environ, HOME=temp), **kwargs)
             with patch.object(ssh_setup.subprocess, 'run', side_effect=run):
                 for _ in range(2):
-                    ssh_setup.authorize_key(['ssh'], ssh_setup.MOTION_HOST, 'ssh-ed25519 AAAATESTKEY test')
+                    ssh_setup.authorize_key(['ssh'], MOTION_HOST, 'ssh-ed25519 AAAATESTKEY test')
             self.assertEqual(path.read_text(), original + '\nrestrict ssh-ed25519 AAAATESTKEY botbuddy\n')
             # 注释提到相同公钥不能误判为已有授权。
             path.write_text('# ssh-ed25519 AAAATESTKEY comment only\n')
             with patch.object(ssh_setup.subprocess, 'run', side_effect=run):
-                ssh_setup.authorize_key(['ssh'], ssh_setup.MOTION_HOST, 'ssh-ed25519 AAAATESTKEY')
+                ssh_setup.authorize_key(['ssh'], MOTION_HOST, 'ssh-ed25519 AAAATESTKEY')
             self.assertIn('\nrestrict ssh-ed25519 AAAATESTKEY botbuddy\n', path.read_text())
 
     def test_managed_key_is_reused_and_verified_without_master_before_configuration(self):
@@ -366,10 +200,10 @@ class SSHSetupTests(unittest.TestCase):
                 patch.object(ssh_setup, 'authorize_key') as authorize, \
                 patch.object(ssh_setup, 'configure_host') as config:
             # 使用真实 ssh-keygen，但只生成临时测试密钥，不接触用户密钥。
-            ssh_setup.setup_voice_ssh(ssh_setup.MOTION_HOST, {'series': 'T1'}, Mock())
+            ssh_setup.setup_voice_ssh(MOTION_HOST, {'series': 'T1'}, Mock())
             key = Path(temp) / '.ssh/botbuddy/id_ed25519_run_10.1.1.100'
             first = key.read_bytes()
-            ssh_setup.setup_voice_ssh(ssh_setup.MOTION_HOST, {'series': 'T1'}, Mock())
+            ssh_setup.setup_voice_ssh(MOTION_HOST, {'series': 'T1'}, Mock())
             self.assertEqual(key.read_bytes(), first)
             self.assertEqual(key.stat().st_mode & 0o777, 0o600)
             self.assertEqual(authorize.call_count, 2)
@@ -384,7 +218,7 @@ class SSHSetupTests(unittest.TestCase):
                 patch.object(ssh_setup, 'authorize_key'), \
                 patch.object(ssh_setup, 'configure_host') as config:
             with self.assertRaisesRegex(RuntimeError, '专用密钥验证失败'):
-                ssh_setup.setup_voice_ssh(ssh_setup.MOTION_HOST, {'series': 'Q1'}, Mock())
+                ssh_setup.setup_voice_ssh(MOTION_HOST, {'series': 'Q1'}, Mock())
             self.assertTrue(list((Path(temp) / '.ssh/botbuddy').glob('id_ed25519_*')))
         config.assert_not_called()
 
@@ -417,7 +251,7 @@ class RobotOnboardingTests(unittest.TestCase):
 
     def test_timeout_has_resume_instruction_without_dumping_command(self):
         with patch.object(ssh_setup, 'local_identity', return_value={'series': 'T1', 'soc_index': '1'}), \
-                patch('botbuddy.integrations.primebot.device.audio_host', return_value=ssh_setup.MOTION_HOST), \
+                patch('botbuddy.integrations.primebot.device.audio_host', return_value=MOTION_HOST), \
                 patch.object(ssh_setup, 'setup_voice_ssh',
                              side_effect=subprocess.TimeoutExpired(['ssh', 'do-not-display-command'], 20)):
             with self.assertRaises(SetupError) as error:
@@ -428,10 +262,10 @@ class RobotOnboardingTests(unittest.TestCase):
     def test_dual_board_configures_ssh_before_gate_notice(self):
         ui = Mock()
         with patch.object(ssh_setup, 'local_identity', return_value={'series': 'Q1', 'soc_index': '1'}), \
-                patch('botbuddy.integrations.primebot.device.audio_host', return_value=ssh_setup.MOTION_HOST), \
+                patch('botbuddy.integrations.primebot.device.audio_host', return_value=MOTION_HOST), \
                 patch.object(ssh_setup, 'setup_voice_ssh') as setup:
             onboarding.configure_robot(ui)
-        setup.assert_called_once_with(ssh_setup.MOTION_HOST, {'series': 'Q1', 'soc_index': '1'}, ui.info)
+        setup.assert_called_once_with(MOTION_HOST, {'series': 'Q1', 'soc_index': '1'}, ui.info)
         self.assertIn('语音门控', ui.info.call_args.args[0])
 
 

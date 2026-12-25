@@ -11,7 +11,7 @@ _botbuddy_install() {
   root="$(cd "$(dirname "$script")/.." && pwd)" || return
   response="$(mktemp)" || return
   "${ASSISTANT_PYTHON:-python3}" "$root/main.py" install "${arguments[@]}" --shell-env-file "$response" || result=$?
-  # 远程安装不会返回本板入口，避免加载运控板上遗留的旧版本。
+  # 仅加载本次安装成功后返回的命令入口。
   if IFS= read -r environment < "$response" && [ -f "$environment" ]; then
     . "$environment"
     hash -r

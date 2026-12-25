@@ -1,9 +1,8 @@
-"""安装用 SSH 连接与专用公钥配置；仅用标准库，密码交给 ssh 终端读取。"""
+"""跨板语音服务的 SSH 连接与专用公钥配置；仅用标准库，密码交给 ssh 终端读取。"""
 from contextlib import contextmanager
 import fcntl
 import json
 import os
-import pwd
 from pathlib import Path
 import re
 import shlex
@@ -12,8 +11,6 @@ import subprocess
 import sys
 import tempfile
 
-BRAIN_HOST = 'run@10.1.1.101'
-MOTION_HOST = 'run@10.1.1.100'
 INFO_ROOT = Path('/robot/data/info')
 IDENTITY_CODE = """import json
 from pathlib import Path
@@ -77,7 +74,7 @@ def ssh_session(host, label, options=()):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             yield [*base, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes']
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            raise RuntimeError(label + '连接或操作失败，请检查 SSH 提示后重新运行；不会改为在另一块板安装。') from None
+            raise RuntimeError(label + '连接或操作失败，请检查 SSH 提示后重新运行向导。') from None
         finally:
             try:
                 subprocess.run([*base, '-O', 'exit', host], timeout=10,
@@ -134,14 +131,11 @@ def configure_host(host, key):
             temporary.unlink(missing_ok=True)
 
 
-def add_peer_key(public, peer):
-    """校验对端公钥并按连接来源限制授权范围。"""
+def add_peer_key(public):
+    """校验音频访问公钥，保留已有授权并禁用转发和终端。"""
     parts = public.split()
     if len(parts) < 2 or parts[0] != 'ssh-ed25519' or not re.fullmatch(r'[A-Za-z0-9+/]+=*', parts[1]):
         raise ValueError('跨板连接返回的 SSH 公钥无效。')
-    options = 'from="' + peer.split('@')[1] + '",restrict' if peer else 'restrict'
-    if peer == MOTION_HOST:
-        options += ',pty'
     directory = prepare_ssh_directory()
     path = directory / 'authorized_keys'
     # 部分镜像的授权文件可读但属于 root。在已获准写入的用户目录中复制原内容。
@@ -175,7 +169,7 @@ def add_peer_key(public, peer):
                 return
         if original and not original.endswith('\n'):
             output.write('\n')
-        output.write(options + ' ' + ' '.join(parts[:2]) + ' botbuddy\n')
+        output.write('restrict ' + ' '.join(parts[:2]) + ' botbuddy\n')
         output.flush()
         os.fsync(output.fileno())
 
@@ -231,58 +225,16 @@ def public_key(key):
     return result.stdout.strip()
 
 
-def verify_key(host, key, options=()):
+def verify_key(host, key):
     """先单独验证专用密钥，再验证写入 SSH 配置后的默认连接。"""
-    if not passwordless(host, ['-i', str(key), '-o', 'IdentitiesOnly=yes', *options]):
+    if not passwordless(host, ['-i', str(key), '-o', 'IdentitiesOnly=yes']):
         raise RuntimeError('跨板专用密钥验证失败，请检查 SSH 连接。')
     configure_host(host, key)
     if not passwordless(host):
         raise RuntimeError('跨板 SSH 配置验证失败，请检查已有 SSH 设置。')
 
 
-def brain_pair_key():
-    """在算力板授权运控板公钥，按需返回反向连接的公钥。"""
-    incoming = sys.stdin.read().strip()
-    if incoming:
-        add_peer_key(incoming, MOTION_HOST)
-    if passwordless(MOTION_HOST):
-        return ''
-    return public_key(managed_key(MOTION_HOST))
-
-
-def remote_pair_step(ssh, remote, step, public=''):
-    """在算力板执行配对或验证步骤并返回输出。"""
-    module = str(Path(remote) / 'src/botbuddy/integrations/primebot/ssh_setup.py')
-    command = shlex.join(['python3', module, step])
-    result = subprocess.run([*ssh, '-T', BRAIN_HOST, command], input=public, text=True,
-                            stdout=subprocess.PIPE, check=True, timeout=90)
-    return result.stdout.strip()
-
-
-def pair_boards(ssh, remote):
-    """为 run 用户补齐缺失的板间免密连接并分别验证。"""
-    if pwd.getpwuid(os.getuid()).pw_name != 'run':
-        return
-    forward_key = None if passwordless(BRAIN_HOST) else managed_key(BRAIN_HOST)
-    reverse = remote_pair_step(ssh, remote, 'pair', public_key(forward_key) if forward_key else '')
-    if forward_key:
-        verify_key(BRAIN_HOST, forward_key)
-    if reverse:
-        add_peer_key(reverse, BRAIN_HOST)
-        remote_pair_step(ssh, remote, 'verify')
-
-
 if __name__ == '__main__':
-    if sys.argv[1:] == ['authorize-voice']:
-        add_peer_key(sys.stdin.read(), None)
-        raise SystemExit(0)
-    identity = local_identity()
-    source = os.environ.get('SSH_CONNECTION', '').split()
-    if not identity or identity['soc_index'] != '1' or source[:1] != ['10.1.1.100']:
-        raise SystemExit('板间安装连接来源不匹配。')
-    if sys.argv[1:] == ['pair']:
-        print(brain_pair_key())
-    elif sys.argv[1:] == ['verify']:
-        verify_key(MOTION_HOST, managed_key(MOTION_HOST), ['-o', 'StrictHostKeyChecking=accept-new'])
-    else:
+    if sys.argv[1:] != ['authorize-voice']:
         raise SystemExit(2)
+    add_peer_key(sys.stdin.read())

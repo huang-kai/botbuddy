@@ -312,14 +312,13 @@ class UpdateIntegrationTests(unittest.TestCase):
         self.assertTrue(marker.exists())
 
     def test_existing_install_does_not_probe_or_move_to_another_board(self):
+        """更新只处理已有目录，不能建立到另一块板的连接。"""
         from botbuddy.tools import install
         with patch.object(sys, 'argv', ['install.py', '--home', str(self.home), '--no-onboard']), \
-                patch('botbuddy.tools.board_install.installation_board') as board, \
-                patch('botbuddy.tools.board_install.install_on_brain') as remote, \
+                patch('socket.create_connection', side_effect=AssertionError('不应探测其他板卡')), \
+                patch.object(install.subprocess, 'run', side_effect=AssertionError('不应启动远程安装')), \
                 patch.object(install, 'install', return_value=self.home / 'bin/botbuddy') as local:
             self.assertEqual(install.main(), 0)
-        board.assert_not_called()
-        remote.assert_not_called()
         local.assert_called_once_with(self.home)
 
 

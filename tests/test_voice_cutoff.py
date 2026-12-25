@@ -41,7 +41,7 @@ class CutoffTests(unittest.TestCase):
         else:
             class Request:
                 """最小门控请求定义。"""
-                MASK_KWS, MASK_VAD, MASK_ALL = 3, 7, 63
+                MASK_VAD, MASK_ALL = 7, 63
             class Kws:
                 """最小唤醒消息定义。"""
                 keyword = event_id = ''
@@ -73,8 +73,9 @@ class CutoffTests(unittest.TestCase):
         def subscribe(kind, topic, callback, qos):
             """记录话题回调并检查实时音频的订阅策略。"""
             self.assertEqual((qos.depth, qos.reliability, qos.durability), (10, 'best_effort', 'volatile'))
+            self.assertNotIn(topic, self.subscriptions)
             self.subscriptions[topic] = callback
-            return topic
+            return NS(topic=topic)
         def send(req):
             """记录门控档位和规则，模拟服务应答。"""
             self.requests.append((req.mask, list(req.rules)))
@@ -87,7 +88,8 @@ class CutoffTests(unittest.TestCase):
             return NS(service_is_ready=lambda: True, call_async=send)
         robot = RobotAudio.__new__(RobotAudio)
         robot.node = NS(create_client=client, destroy_client=lambda _: None, create_subscription=subscribe,
-                        destroy_subscription=self.subscriptions.pop, count_publishers=lambda _: 1,
+                        destroy_subscription=lambda handle: self.subscriptions.pop(handle.topic),
+                        count_publishers=lambda _: 1,
                         get_clock=lambda: NS(now=lambda: NS(nanoseconds=int(self.now * 1e9))))
         return robot
 
@@ -111,7 +113,8 @@ class CutoffTests(unittest.TestCase):
             topic = '/aima/agent/vad_result'
         msg.event_id = event
         msg.header = self.header(stamp)
-        self.subscriptions[topic](msg)
+        if topic in self.subscriptions:
+            self.subscriptions[topic](msg)
 
     def header(self, stamp=None):
         """让模拟消息和节点时钟使用相同的纳秒时间戳。"""
@@ -151,7 +154,7 @@ class CutoffTests(unittest.TestCase):
         self.reply('another')
         self.reply('first', stamp=90)
         self.settle(mic)
-        self.assertEqual(self.requests, [(3, []), (7, [])])
+        self.assertEqual(self.requests, [(7, [])])
         self.assertTrue(mic.events.empty())
         self.now = 100.909
         self.reply('first')
@@ -184,7 +187,7 @@ class CutoffTests(unittest.TestCase):
             self.reply('first')
             self.settle(mic)
             self.assertTrue(mic.events.empty())
-            self.assertEqual(self.requests, [(3, []), (7, [])])
+            self.assertEqual(self.requests, [(7, [])])
             self.reply(key)
             mic.check_health()
             self.assertEqual(mic.events.get_nowait()[1], 'native_listening')
@@ -205,7 +208,7 @@ class CutoffTests(unittest.TestCase):
         start.assert_not_called()
         mic = self.microphone(directional=True)
         start.assert_called_once_with(self.runtime)
-        self.assertEqual(self.requests[-1], (3, []))
+        self.assertEqual(self.requests[-1], (7, []))
         with patch.object(mic.direction, 'close', wraps=mic.direction.close) as close:
             self.open_window(mic)
             self.now += 31
@@ -255,11 +258,11 @@ class CutoffTests(unittest.TestCase):
             self.assertEqual(mic.events.get_nowait()[1], 'utterance')
             mic.idle(mic.generation)
             mic.listen(mic.generation)
-        self.assertEqual(self.requests, [(3, []), (7, [])])
+        self.assertEqual(self.requests, [(7, [])])
         self.now += 31
         mic.check_health()
         self.assertIsNone(mic.direction.target)
-        self.assertEqual(self.requests[-1], (3, []))
+        self.assertEqual(self.requests[-1], (7, []))
 
     @patch('botbuddy.integrations.primebot.voice_direction.WakeDirection.start')
     def test_side_speech_cannot_contaminate_a_pending_sentence(self, _start):
@@ -315,7 +318,7 @@ class CutoffTests(unittest.TestCase):
             mic.check_health()
             if state == 1:
                 self.assertEqual(mic.events.get_nowait()[1], 'timeout')
-                self.assertEqual(self.requests[-1], (3, []))
+                self.assertEqual(self.requests[-1], (7, []))
                 continue
             self.assertEqual(mic.events.get_nowait()[1], 'native_listening')
             self.assertEqual(mic.phase, 'listening')
@@ -332,7 +335,7 @@ class CutoffTests(unittest.TestCase):
         self.publish(event='old', stamp=0)
         mic.check_health()
         self.assertTrue(mic.events.empty())
-        self.assertEqual(self.requests, [(3, []), (7, [])])
+        self.assertEqual(self.requests, [(7, [])])
         self.now += .8
         self.reply('new')
         self.reply('new', 1)
@@ -420,27 +423,40 @@ class CutoffTests(unittest.TestCase):
         self.assertIsNone(mic.buffer)
 
     def test_waits_for_keyword_and_requires_new_wake_at_30_seconds(self):
-        """启动和 30 秒超时后都必须等到新唤醒词。"""
+        """门控固定为 7，休眠时只有唤醒与应答订阅，再次唤醒能接收首句。"""
         mic = self.microphone()
+        standby = {'/aima/agent/kws_result', '/aima/agent/tts_result'}
+        vad = '/aima/agent/vad_result'
+        self.assertEqual(set(self.subscriptions), standby)
         self.publish(1)
         self.publish(3)
         self.assertTrue(mic.events.empty())
-        self.assertEqual(self.requests, [(3, [])])
-        self.open_window(mic)
+        self.assertEqual(self.requests, [(7, [])])
+        self.publish()
+        self.assertIn(vad, self.subscriptions)
+        self.reply()
+        mic.check_health()
+        self.assertEqual(mic.events.get_nowait()[1], 'native_listening')
         self.now = 129
         mic.check_health()
-        self.assertEqual(self.requests, [(3, []), (7, [])])
+        self.assertIn(vad, self.subscriptions)
         self.now = 130
         mic.check_health()
         self.assertEqual(mic.events.get_nowait()[1], 'timeout')
-        self.assertEqual(self.requests[-1], (3, []))
+        self.assertEqual(set(self.subscriptions), standby)
         self.publish(1)
         self.publish(3)
         self.publish(stamp=101)
         mic.check_health()
         self.assertTrue(mic.events.empty())
         self.open_window(mic, event='new')
-        self.assertEqual(self.requests[-1], (7, []))
+        self.publish(1, 'question')
+        self.publish(3, 'question')
+        self.settle(mic)
+        self.assertEqual(mic.events.get_nowait()[1], 'utterance')
+        mic.close()
+        self.assertFalse(self.subscriptions)
+        self.assertEqual(self.requests, [(7, []), (63, [])])
 
     def test_q1_only_passes_one_complete_current_event_including_bos_and_eos_samples(self):
         """Q1 按事件编号合并首尾在内的整句采样。"""
@@ -468,6 +484,31 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (63, []))
         self.assertFalse(self.subscriptions)
 
+    def test_old_subscription_cannot_deliver_frames_to_next_window(self):
+        """旧订阅排队的消息即使没有采集时间，也不能进入新一轮对话。"""
+        mic = self.microphone()
+        self.open_window(mic, 'one')
+        stale = self.subscriptions['/aima/agent/vad_result']
+        self.now += 30
+        mic.check_health()
+        self.assertEqual(mic.events.get_nowait()[1], 'timeout')
+        self.open_window(mic, 'two')
+        for state in (1, 3):
+            stale(NS(vad_state=state, pcm=bytes(6400), event_id='stale', header=self.header(0)))
+        self.settle(mic)
+        self.assertTrue(mic.events.empty())
+
+    def test_subscription_failure_does_not_leave_ownership_or_submit_audio(self):
+        """创建分段订阅失败时结束会话，关闭原有订阅并恢复全开。"""
+        mic = self.microphone()
+        with patch.object(mic.robot.node, 'create_subscription', side_effect=RuntimeError('offline')):
+            with self.assertRaisesRegex(AudioError, 'VAD 订阅失败'):
+                self.publish()
+        self.assertTrue(mic.events.empty())
+        mic.close()
+        self.assertFalse(self.subscriptions)
+        self.assertEqual(self.requests, [(7, []), (63, [])])
+
     def test_cancelled_exit_still_requests_full_mask_with_empty_rules_once(self):
         """收到取消信号后仍应请求一次全开并清空规则。"""
         from botbuddy.integrations.primebot.robot_audio import CANCEL
@@ -492,7 +533,7 @@ class CutoffTests(unittest.TestCase):
         with self.assertRaisesRegex(AudioError, 'mask=63'):
             mic.close()
         self.assertEqual(self.requests[-1], (63, []))
-        self.assertEqual(mic.mask, 3)
+        self.assertEqual(mic.mask, 7)
         self.assertFalse(self.subscriptions)
 
     def test_rejected_first_mask_does_not_replace_another_apps_rules_on_cleanup(self):
@@ -501,7 +542,7 @@ class CutoffTests(unittest.TestCase):
         with self.assertRaises(AudioError):
             self.microphone()
         self.doCleanups()
-        self.assertEqual(self.requests, [(3, [])])
+        self.assertEqual(self.requests, [(7, [])])
         self.assertFalse(self.subscriptions)
 
     def test_unknown_first_response_also_attempts_restore(self):
@@ -511,15 +552,15 @@ class CutoffTests(unittest.TestCase):
             self.microphone()
         self.status = 1
         self.doCleanups()
-        self.assertEqual(self.requests, [(3, []), (63, [])])
+        self.assertEqual(self.requests, [(7, []), (63, [])])
 
-    def test_unconfirmed_mask_change_stops_future_capture_and_restores_on_exit(self):
-        """切换档位未确认时停止收音并在退出时恢复。"""
+    def test_unconfirmed_reclaim_stops_future_capture_and_restores_on_exit(self):
+        """独占交还时门控未确认，停止收音并在退出时恢复。"""
         mic = self.microphone()
-        self.publish()
+        generation = mic.suspend_interaction(0)
         with patch.object(mic.robot, 'call', side_effect=AudioError('响应超时')) as call:
             with self.assertRaises(AudioError):
-                mic.check_health()
+                mic.reset_interaction(generation)
             self.publish(1)
             self.publish(3)
             self.assertTrue(mic.events.empty())
@@ -529,8 +570,8 @@ class CutoffTests(unittest.TestCase):
         mic.close()
         self.assertEqual(self.requests[-1], (63, []))
 
-    def test_noise_or_replayed_wake_cannot_reopen_expired_window(self):
-        """噪声或重复唤醒事件不能重开已过期窗口。"""
+    def test_complete_vad_renews_window_even_without_a_spoken_response(self):
+        """尾帧刷新计时，模型未播报时也保留 30 秒；重复唤醒不能重开过期窗口。"""
         mic = self.microphone()
         self.open_window(mic, event='kw1')
         self.now = 129
@@ -541,18 +582,25 @@ class CutoffTests(unittest.TestCase):
         mic.idle(0)
         self.now = 131
         mic.listen(0, reset_deadline=False)
+        self.now = 158.99
+        mic.check_health()
+        self.assertTrue(mic.events.empty())
+        self.assertIn('/aima/agent/vad_result', self.subscriptions)
+        self.now = 159
+        mic.check_health()
         self.assertEqual(mic.events.get_nowait()[1], 'timeout')
         self.publish(event='kw1', stamp=0)
         mic.check_health()
         self.assertTrue(mic.events.empty())
-        self.assertEqual(self.requests[-1], (3, []))
+        self.assertNotIn('/aima/agent/vad_result', self.subscriptions)
+        self.assertEqual(self.requests, [(7, [])])
 
     def test_gate_stays_open_but_audio_waits_for_playback_then_gets_full_window(self):
-        """应答、处理和播音期间不切回 3，播完才计时，旧回声和残句均不提交。"""
+        """应答、处理和播音期间保留订阅，播完才计时，旧回声和残句均不提交。"""
         mic = self.microphone()
         self.publish()
         mic.check_health()
-        self.assertEqual(self.requests, [(3, []), (7, [])])
+        self.assertEqual(self.requests, [(7, [])])
         self.now += 1
         self.reply()
         mic.check_health()
@@ -569,7 +617,7 @@ class CutoffTests(unittest.TestCase):
         self.now = 152
         mic.listen(generation)
         self.publish(3, 'echo')
-        self.assertEqual(self.requests, [(3, []), (7, [])])
+        self.assertEqual(self.requests, [(7, [])])
         self.assertEqual(mic.deadline, 182)
         self.now = 181.999
         mic.check_health()
@@ -578,7 +626,7 @@ class CutoffTests(unittest.TestCase):
         mic.check_health()
         self.assertEqual(mic.events.get_nowait()[1], 'timeout')
         mic.listen(generation)
-        self.assertEqual(self.requests[-1], (3, []))
+        self.assertEqual(self.requests[-1], (7, []))
         self.assertTrue(mic.events.empty())
 
     def test_long_task_announcement_renews_window_and_health_loss_prevents_reopening(self):
@@ -602,7 +650,7 @@ class CutoffTests(unittest.TestCase):
             mic.check_health()
         with self.assertRaises(AudioError):
             mic.listen(0)
-        self.assertEqual(self.requests, [(3, []), (7, [])])
+        self.assertEqual(self.requests, [(7, [])])
         self.assertEqual(mic.phase, 'muted')
 
     def test_unfinished_legacy_session_blocks_cutoff_writes(self):
@@ -694,7 +742,7 @@ class CutoffTests(unittest.TestCase):
         self.assertIn('普通话', json.loads(first.data)['messages'][0]['content'])
         self.assertNotIn('language_hints', json.loads(second.data)['input'])
         self.assertEqual(played, [wav])
-        self.assertEqual([mask for mask, _ in self.requests], [3, 7, 63])
+        self.assertEqual([mask for mask, _ in self.requests], [7, 63])
 
     def test_empty_catalog_recovers_unavailable_skill_on_same_audio_turn(self):
         """重放空目录误读技能，核对同一段 WAV 继续问答并且只播模型的回答。"""
@@ -715,7 +763,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(fallback['messages'][1]['content'][0]['type'], 'input_audio')
         self.assertEqual(json.loads(tts.data)['input']['text'], text)
         self.assertEqual(played, [wav])
-        self.assertEqual([mask for mask, _ in self.requests], [3, 7, 63])
+        self.assertEqual([mask for mask, _ in self.requests], [7, 63])
 
     def test_exclusive_release_invalidates_old_callbacks_and_expired_answers(self):
         """交还独占交互时废弃旧回调与过期回答。"""
@@ -737,7 +785,7 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(mic.phase, 'muted')
         mic.wait_for_listening(current)
         self.assertEqual(mic.phase, 'waiting')
-        self.assertEqual(self.requests, [(3, []), (7, []), (3, []), (3, [])])
+        self.assertEqual(self.requests, [(7, []), (7, [])])
 
     def test_bad_or_incomplete_segments_do_not_extend_silence_deadline(self):
         """错误的分段或残句不能延长接话截止时间。"""
@@ -758,19 +806,22 @@ class CutoffTests(unittest.TestCase):
         self.now = 130
         mic.check_health()
         self.assertEqual(mic.events.get_nowait()[1], 'timeout')
-        self.assertEqual(self.requests[-1], (3, []))
+        self.assertEqual(self.requests[-1], (7, []))
 
-    def test_host_reasserts_keyword_only_after_exclusive_child_even_if_cached(self):
-        """独占应用退出后强制重写唤醒档位。"""
+    def test_host_reasserts_vad_after_exclusive_child_without_accepting_its_audio(self):
+        """交出独占权时退订。应用可能改写门控，交还后重申 7，再按窗口恢复。"""
         mic = self.microphone()
+        self.open_window(mic)
         generation = mic.suspend_interaction(0)
+        self.assertNotIn('/aima/agent/vad_result', self.subscriptions)
         self.publish()
         self.publish(1)
         self.publish(3)
         self.assertTrue(mic.events.empty())
         generation = mic.reset_interaction(generation)
-        self.assertEqual(self.requests, [(3, []), (3, [])])
-        mic.wait_for_listening(generation)
+        self.assertEqual(self.requests, [(7, []), (7, [])])
+        mic.listen(generation)
+        self.assertIn('/aima/agent/vad_result', self.subscriptions)
         self.assertTrue(mic.events.empty())
         mic.close()
         self.assertEqual(self.requests[-1], (63, []))
@@ -785,7 +836,7 @@ class CutoffTests(unittest.TestCase):
             'dialect': 'zh', 'tts_voices': {'zh': 'yuxiaoyun_v3.1', 'yue': 'xunanchuan_v3.1'}}})
         played, requests = self.dialogue([1, 3, None, 1, 3, 'timeout', 1, 3], [answer, result, wav], dialect='yue')
         self.assertEqual(played, [wav])
-        self.assertEqual([mask for mask, _ in self.requests], [3, 7, 3, 63])
+        self.assertEqual([mask for mask, _ in self.requests], [7, 63])
         first, second, download = requests
         self.assertEqual(json.loads(first.data)['messages'][-1]['content'][0]['type'], 'input_audio')
         self.assertEqual(json.loads(second.data)['input']['language_hints'], ['zh-yue'])

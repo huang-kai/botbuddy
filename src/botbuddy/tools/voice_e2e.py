@@ -101,11 +101,11 @@ class Session:
         return window
 
     def seed(self, seconds):
-        """先播放唤醒词，收到 VAD 开启反馈后再播放测试指令。"""
+        """先播放唤醒词，等本次原厂应答结束并进入接话窗口再播放指令。"""
         begin = len(self.events)
         self.record('seed_begin')
         self.play('wake')
-        self.wait(lambda line: line == 'VOICE_CUTOFF mask=7', begin, 12)
+        self.wait(lambda line: line.startswith('VOICE_WINDOW_OPEN ') and line.endswith('after KWS'), begin, 12)
         self.play('command')
         return self.window_after_music(begin, seconds)
 
@@ -133,8 +133,8 @@ def main():
     """解析验收参数，组织真机回放步骤并在结束时关闭会话。"""
     parser = argparse.ArgumentParser()
     parser.add_argument('--seconds', type=int, choices=(10, 60), required=True)
-    parser.add_argument('--ssh-socket', required=True, help='已登录 SoC 1 的 SSH ControlPath')
-    parser.add_argument('--host', default='run@10.1.1.101')
+    parser.add_argument('--ssh-socket', required=True, help='已登录实际安装板的 SSH ControlPath')
+    parser.add_argument('--host', default='run@10.1.1.100')
     parser.add_argument('--recordings', type=Path, required=True, help='含四条中文命名 M4A 的目录')
     parser.add_argument('--output', type=Path, required=True, help='新建的私有结果目录')
     parser.add_argument('--gain', type=float, default=1, help='afplay 播放增益；先检查峰值避免削波')
@@ -179,7 +179,7 @@ def main():
                 if waiting and case == 'no_wake':
                     # 超过 30 秒的任务结束后，未重新唤醒就不应再处理点歌录音。
                     try:
-                        session.wait(lambda line: line in ('VOICE_PROCESSING', 'VOICE_CUTOFF mask=7'), begin, 12)
+                        session.wait(lambda line: line in ('VOICE_PROCESSING', 'VOICE_VAD subscribed'), begin, 12)
                     except TimeoutError:
                         require_clean_turn([e.get('line', '') for e in session.events[begin:]])
                     else:
