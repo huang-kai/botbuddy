@@ -12,6 +12,33 @@ BotBuddy 是面向启元 T1 / Q1 的语音技能平台：用户说出请求，Bu
 
 安装向导默认不选技能，空格可勾选多个，回车后依次进入各技能自己的安装和配置向导；选择 `None` 可跳过技能安装，之后运行 `botbuddy onboard` 可补装。完整包的随包技能以 [release.json](release.json) 中的 `bundled_skills` 为准，其他技能可单独安装。版本变化见 [更新记录](CHANGELOG.md)，本机版本可用 `botbuddy --version` 查看。
 
+## 安装前准备
+
+机器人需要系统 Python 3.10+、原厂 ROS 2 和设备随附的消息包。确认运行 BotBuddy 的板卡能联网，板型选择与 SSH 连接见[安装部署](docs/installation.md)。
+
+### 准备阿里云百炼 API Key 和模型权限
+
+本分支仅支持百炼的**华北2（北京）**地域。语音会话固定使用以下两个模型，**同一个 API Key 必须有权调用两者**。
+
+| 在百炼中搜索的模型 ID | BotBuddy 用它做什么 |
+| --- | --- |
+| `qwen3.8-omni-flash` | [理解整句 WAV](https://help.aliyun.com/zh/model-studio/qwen-omni)，生成回复或调用技能 |
+| `qwen-audio-3.1-tts-flash` | [将回复合成为语音](https://help.aliyun.com/zh/model-studio/non-realtime-tts-user-guide)，使用向导中选定的音色 |
+
+1. **开通服务。** 登录[百炼控制台](https://bailian.console.aliyun.com/)，切到华北2（北京），按提示开通模型服务。实际调用可能产生费用，请确认账户状态和可用额度。
+2. **检查业务空间。** 在[业务空间管理](https://bailian.console.aliyun.com/cn-beijing/settings/workspace)选定空间。默认空间无需逐个授权。使用子业务空间时，请主账号或超级管理员在该空间的「模型列表」中搜索上面两个 ID，分别打开「模型调用」。无需开通训练或部署权限。详见[业务空间权限说明](https://help.aliyun.com/zh/model-studio/permission-management-overview)。
+3. **获取密钥。** 在[北京地域 API Key 页面](https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key)为**同一业务空间**创建或选用 Key。没有创建权限的 RAM 用户可请管理员代建。新建后立即保存完整 Key，勿提交到仓库或贴入日志。
+4. **检查 Key 的访问范围。** 若限制了「访问模型范围」，勾选上面两个模型。找不到模型时，先核对 Key 归属的地域和业务空间，再回到第 2 步检查授权。若启用了 IP 白名单，需放行机器人所在网络的公网出口 IP。详见[API Key 权限说明](https://help.aliyun.com/zh/model-studio/get-api-key)。
+
+安装向导第 1 步「模型服务」会询问两项信息。
+
+| 向导字段 | 填写内容 |
+| --- | --- |
+| 千问北京地域 API Host | 建议复制该业务空间的 [API Host](https://help.aliyun.com/zh/model-studio/regions)，格式为 `<业务空间ID>.cn-beijing.maas.aliyuncs.com`。只填域名，不加 `/compatible-mode/v1`。向导也接受默认域名 `dashscope.aliyuncs.com` |
+| 千问 API Key | 填入上一步保存的百炼 API Key。不要填写阿里云 AccessKey 或 Token Plan 专属 Key |
+
+**向导只在本地检查格式并保存配置，不会查询云端模型列表或验证调用权限。** 音色列表随安装包提供。安装后可按[首次对话与排查](#首次对话与排查)验证。
+
 ## 在新版 T1 / Q1 上使用语音门控
 
 本分支启动后直接使用原厂语音门控，默认用普通话回答。原厂 Agent 保持运行。唤醒后，BotBuddy 将一整句 WAV 交给百炼理解和调用技能。连续 30 秒没有有效语音，关闭 VAD，等待下一个唤醒词。
@@ -38,7 +65,7 @@ botbuddy start --lang yue    # 退出上一场会话后，临时改用粤语
 
 发行提供两种安装包：`botbuddy-<版本>.rpk` 是含随包技能的完整包，`botbuddy-<版本>-core.rpk` 是不附带技能的纯平台包。两者安装步骤相同；将 `<版本>` 替换为所下载包的版本号，详见[打包与产物说明](docs/packaging.md)。
 
-在机器人上使用系统 Python 3.10+、原厂 ROS 2 和设备随附的消息包；准备网络及模型服务 API Key。详细板型选择与 SSH 说明见[安装部署](docs/installation.md)。
+完成[安装前准备](#安装前准备)后，任选一种方式部署。
 
 ### 通过 PrimeConsole 部署
 
@@ -82,12 +109,25 @@ source ./scripts/install.sh
 
 ## 开始使用
 
+### 首次对话与排查
+
 ```bash
 botbuddy skill list
 botbuddy start
 ```
 
-说原厂唤醒词，再说“播放一首歌”。BotBuddy 启动后安静等待唤醒。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63`。
+BotBuddy 启动后安静等待唤醒。说原厂唤醒词，再问“十七加六等于几？”听听机器人能否用所选音色回答“二十三”。这项测试无需安装技能。若本次回答的日志出现 `TTS_CACHE hit`，说明播放了缓存音频，换道答案不同的题再试。按 `Ctrl+C` 退出，确认日志出现 `VOICE_CUTOFF mask=63`。
+
+如果百炼调用失败，可按[官方错误码](https://help.aliyun.com/zh/model-studio/error-code)排查。更换 Host 或 Key 后，运行 `botbuddy onboard`，在第 1 步选择配置模型服务，再重新启动。
+
+| 百炼返回 | 优先检查 |
+| --- | --- |
+| `401` / `InvalidApiKey` | Key 是否完整有效，是否与北京地域的 Host、业务空间匹配 |
+| `403` / `AccessDenied` | 百炼服务是否开通，业务空间和 Key 是否都允许调用失败的那个模型，公网出口 IP 是否被限制 |
+| `404` / `ModelNotFound` | 在北京地域按[完整模型 ID](#准备阿里云百炼-api-key-和模型权限)查找，确认 Host 没有带接口路径 |
+| `Arrearage` | 账户是否欠费或余额不足 |
+
+### 常用命令
 
 ```bash
 botbuddy onboard                    # 继续配置或补装随包技能
