@@ -9,12 +9,23 @@ class AudioOutput:
     """同一会话复用播放节点，避免短提示开始时订阅仍未就绪。"""
 
     def __init__(self, checkpoint):
-        """保存等待期间的会话检查函数，首次播报时再创建 ROS 节点。"""
+        """保存会话检查函数，等启动预检时创建播放节点。"""
         self.checkpoint = checkpoint
         self.lock = threading.Lock()
         self.owner = None
         self.robot = self.media = None
         self.closed = False
+
+    def prepare(self, host):
+        """在开放收音和 SDK 服务前建立播放通道，预检过程不发声。"""
+        with self.lock:
+            check_cancel()
+            if self.closed:
+                raise AudioError('音频会话已经关闭。')
+            if self.robot is None:
+                self.robot = RobotAudio(self.checkpoint, context=host.context)
+                self.media = NativeMedia(self.robot)
+            self.media.wait_ready()
 
     def play(self, path, *, on_finished=None):
         """串行播放提示音，直到反馈确认且本轮清理结束才释放锁。"""
@@ -29,10 +40,8 @@ class AudioOutput:
             self.checkpoint()
             if self.closed:
                 raise AudioError('音频会话已经关闭。')
-            if self.robot is None:
-                self.robot = RobotAudio(self.checkpoint)
             if self.media is None:
-                self.media = NativeMedia(self.robot)
+                raise AudioError('播放通道尚未初始化。')
             self.media.play(path, on_finished=on_finished)
         finally:
             self.owner = None

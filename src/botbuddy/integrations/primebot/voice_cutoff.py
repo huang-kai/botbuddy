@@ -111,8 +111,8 @@ class CutoffVoiceInput:
                 self.direction.close()
         return self.generation
 
-    def start(self):
-        """确认原厂服务就绪，启动时只订阅唤醒与应答，不接收语音帧。"""
+    def prepare(self):
+        """提前建立门控客户端与唤醒、应答订阅，和播放节点同时发现服务。"""
         for name in ('agent_mode.json', 'agent_one_turn.json', 'agent_voice_probe.json',
                      'agent_sdk_dependency_probe.json'):
             if (self.runtime / name).exists():
@@ -125,6 +125,9 @@ class CutoffVoiceInput:
                               durability=DurabilityPolicy.VOLATILE)
         for kind, topic, callback in ((kws, KWS, self.on_wake), (tts, TTS, self.on_reply)):
             self.subscriptions.append(self.robot.node.create_subscription(kind, topic, callback, self.qos))
+
+    def start(self):
+        """播放预检通过后确认门控和输入端可用，再接管原厂语音。"""
         deadline = time.monotonic() + 15
         while not self.client.service_is_ready() or any(
                 self.robot.node.count_publishers(topic) == 0 for topic in (KWS, VAD)):

@@ -38,6 +38,7 @@ class AudioOutputTests(unittest.TestCase):
             patched = patch('botbuddy.voice.audio.' + name, return_value=instance)
             patched.start()
             self.addCleanup(patched.stop)
+        self.output.prepare(Mock())
 
     def test_callbacks_and_cleanup_follow_confirmed_playback(self):
         self.output.play(self.path, on_finished=lambda: self.events.append('finished'))
@@ -66,12 +67,13 @@ class AudioOutputTests(unittest.TestCase):
         self.output.ensure_idle()
         self.assertEqual(self.events[-1], 'stop_owned')
 
-    def test_cancel_while_waiting_for_speaker_does_not_create_node(self):
+    def test_cancel_while_waiting_for_speaker_does_not_submit_play(self):
+        """已预热的节点在等待播放锁时被取消，只释放资源。"""
         self.checkpoint.side_effect = RuntimeError('cancelled')
         with self.output.lock, self.assertRaisesRegex(RuntimeError, 'cancelled'):
             self.output.play(self.path)
         self.output.close()
-        self.assertEqual(self.events, [])
+        self.assertEqual(self.events, ['node_close'])
 
     def test_only_normal_local_wav_files_can_play(self):
         """网络地址、链接、截断文件和非标准采样率均不能提交给原厂。"""
@@ -129,7 +131,7 @@ class AudioOutputTests(unittest.TestCase):
         for host_wait in (.05, 0):
             now, players = [0.0], []
             self.path.write_bytes(wav_16k(bytes(151040)))  # 4.72 秒
-            def buffered_robot(checkpoint):
+            def buffered_robot(checkpoint, *, context):
                 """在真实播放节点的 spin 外围模拟有积压的 DDS 执行器。"""
                 robot = RobotAudio.__new__(RobotAudio)
                 robot.pending = [(0, lambda: None) for _ in range(32)]
@@ -149,7 +151,6 @@ class AudioOutputTests(unittest.TestCase):
                 player.robot, player.submitted = robot, False
                 player.play_type = SimpleNamespace(Request=lambda: SimpleNamespace(
                     media_file_req=SimpleNamespace(priority_level=SimpleNamespace(value=0))))
-                player.play_client = object()
                 def call(client, request):
                     started_at = now[0]
                     for offset, status in ((0, 2), (4.72, 3)):
@@ -168,6 +169,7 @@ class AudioOutputTests(unittest.TestCase):
                     patch('botbuddy.integrations.primebot.native_media.time.monotonic', side_effect=lambda: now[0]):
                 output = AudioOutput(host_checkpoint)
                 try:
+                    output.prepare(Mock())
                     if host_wait:
                         with self.assertRaisesRegex(AudioError, '提前停止'):
                             output.play(self.path)
@@ -190,6 +192,7 @@ class NativeMediaTests(unittest.TestCase):
         player.confirmed_terminal, player.failure_statuses = {3, 4}, {5, 7}
         player.stop_failed = False
         player.subscription = SimpleNamespace(get_publisher_count=lambda: 1)
+        player.play_client = player.stop_client = SimpleNamespace(service_is_ready=lambda: True)
         return player
 
     def test_target_prefixed_enums_distinguish_stopped_from_error(self):
@@ -331,6 +334,27 @@ class NativeMediaTests(unittest.TestCase):
         with self.assertRaises(AudioError):
             p.poll(now=20)
         self.assertTrue(p.submitted)
+
+    def test_missing_start_is_logged_before_an_unconfirmed_stop(self):
+        """原厂受理文件后没有任何状态，清理超时不能掩盖开播超时。"""
+        p = self.player()
+        p.submitted = False
+        p.robot = Mock()
+        p.play_type, p.stop_type = Mock(), Mock()
+        p.call = Mock()
+        p.call.return_value.tts_resp.is_success = True
+        with TemporaryDirectory() as root, patch('botbuddy.integrations.primebot.native_media.time') as timer:
+            path = Path(root) / 'prompt.wav'
+            path.write_bytes(wav_16k(bytes(32000)))
+            timer.monotonic.side_effect = [0, 0, 13, 13, 13, 19]
+            with self.assertLogs('botbuddy.integrations.primebot.native_media', level='INFO') as logs:
+                with self.assertRaisesRegex(AudioError, '停止未确认'):
+                    p.play(path)
+            self.assertIn('MEDIA_ACCEPTED', logs.output[0])
+            self.assertIn('开始未确认', logs.output[-1])
+            self.assertIn(p.trace_id, logs.output[-1])
+            self.assertEqual(p.call.call_count, 2)
+            self.assertTrue(p.stop_failed)
 
     def test_stop_targets_only_own_trace_even_when_cancelled(self):
         p = self.player()

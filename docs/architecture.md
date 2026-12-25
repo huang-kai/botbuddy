@@ -15,7 +15,9 @@ flowchart TB
     Plan <-->|整句 WAV 与工具调用| Omni(["百炼 · Omni"])
     Engine <-->|命令与结果| Skill["技能子进程"]
     Cache <-->|未命中时合成| TTS(["百炼 · TTS"])
-    Cache -->|本机 WAV 路径| Player["原厂媒体播放"]
+    Cache -->|本机 WAV 路径| Output["会话启动时建立的播放节点"]
+    Output -->|播放或停止| Player["原厂媒体播放"]
+    Player -->|按 trace_id 反馈状态| Output
     classDef cloud fill:#e3f6f0,stroke:#14846d,color:#103f37
     class Omni,TTS cloud
 ```

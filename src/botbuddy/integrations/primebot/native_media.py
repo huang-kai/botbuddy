@@ -63,6 +63,23 @@ class NativeMedia:
         self.failure_statuses = {status_value(enum, ('TTS_STATUS_TYPE_ERROR', 'ERROR'), 5),
                                  status_value(enum, ('TTS_STATUS_TYPE_NOT_INQUE', 'NOT_INQUE'), 7)}
 
+    def wait_ready(self):
+        """启动时共用一个发现期限，确认实际要用的两个客户端和状态订阅同时可用。"""
+        deadline = time.monotonic() + 15
+        while True:
+            missing = []
+            if not self.play_client.service_is_ready():
+                missing.append('播放服务')
+            if not self.stop_client.service_is_ready():
+                missing.append('停止播放服务')
+            if matched_publishers(self.subscription) < 1:
+                missing.append('媒体状态订阅')
+            if not missing:
+                return
+            if time.monotonic() >= deadline:
+                raise AudioError('机器人音频接口未就绪：' + '、'.join(missing) + '。未设置语音门控。')
+            self.robot.spin()
+
     def wait_feedback(self, cancellable=True):
         """等待原厂发布端匹配，超时不发播放请求。"""
         deadline = time.monotonic() + 6
@@ -117,6 +134,7 @@ class NativeMedia:
         if not result.tts_resp.is_success:
             self.submitted = False
             raise AudioError('原厂播放器未接受本次音频。')
+        logger.info('MEDIA_ACCEPTED trace_id=%s', self.trace_id)
 
     @property
     def started(self):
@@ -137,6 +155,8 @@ class NativeMedia:
                       'expected': round(self.duration, 3),
                       'elapsed': None if self.started is None else round(at - self.started, 3)})
                 raise AudioError('原厂音频提前停止或播放失败。')
+            logger.info('MEDIA_FINISHED trace_id=%s start_wait=%.3fs played=%.3fs',
+                        self.trace_id, self.started - self.requested_at, at - self.started)
             return True
         if self.started is None and now - self.requested_at > 12:
             raise AudioError('原厂音频开始未确认。')
@@ -187,6 +207,11 @@ class NativeMedia:
                     if on_finished is not None:
                         on_finished()
                     return
+        except AudioError as error:
+            # 停止确认也可能超时，先留下本次播放的原始错误，供对照原厂日志。
+            if self.submitted:
+                logger.error('MEDIA_PLAYBACK_ERROR trace_id=%s %s', self.trace_id, error)
+            raise
         finally:
             self.stop()
 

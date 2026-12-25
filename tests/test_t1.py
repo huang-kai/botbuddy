@@ -15,13 +15,16 @@ from botbuddy.providers.errors import TtsNetworkError
 
 class AgentStartupTimingTests(unittest.TestCase):
     def test_ready_audio_services_do_not_require_discovery_sleep(self):
-        from botbuddy.integrations.primebot.robot_audio import RobotAudio
-        robot = RobotAudio.__new__(RobotAudio)
-        robot.node, robot.spin = Mock(), Mock()
-        services = NS(PlayMediaFile=type('PlayMediaFile', (), {}), StopTtsTraceId=type('StopTtsTraceId', (), {}))
-        robot.node.create_client.return_value.wait_for_service.return_value = True
-        with patch.dict(sys.modules, {'aimdk_msgs.srv': services}):
-            self.assertEqual(robot.check(), {'play_service': True, 'stop_service': True})
+        """实际播放客户端就绪且状态已匹配时，不引入固定等待。"""
+        from botbuddy.integrations.primebot.native_media import NativeMedia
+        robot = Mock()
+        robot.node.create_client.return_value.service_is_ready.return_value = True
+        robot.node.create_subscription.return_value.get_publisher_count.return_value = 1
+        with patch.dict(sys.modules, {'aimdk_msgs.srv': NS(PlayMediaFile=Mock(), StopTtsTraceId=Mock()),
+                                      'aimdk_msgs.msg': NS(TtsStatus=Mock())}):
+            player = NativeMedia(robot)
+            self.addCleanup(player.close)
+            player.wait_ready()
         robot.spin.assert_not_called()
 
     def test_another_live_session_blocks_reentry_before_gate_changes(self):

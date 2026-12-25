@@ -63,6 +63,7 @@ class DialogueTests(unittest.TestCase):
         """使用实际提示音播放器，在送到设备前替换媒体服务。"""
         player = NativeMedia.__new__(NativeMedia)
         player.robot = Mock()
+        player.submitted = False
         player.start, player.poll, player.stop = Mock(), Mock(return_value=True), Mock()
         return player
 
@@ -132,8 +133,7 @@ class DialogueTests(unittest.TestCase):
                 trace.append(('playback_checkpoint_wait', seconds))
             if ros_callbacks:
                 ros_callbacks.pop(0)()
-        robot = SimpleNamespace(node=node, spin=spin,
-            check=lambda: dict(play_service=True, stop_service=True))
+        robot = SimpleNamespace(node=node, spin=spin)
         answers = iter(inputs)
         def play(text, on_finished=None):
             trace.append(('tts', text))
@@ -149,10 +149,12 @@ class DialogueTests(unittest.TestCase):
                 finally:
                     checking_playback[0] = False
                 return play(text, on_finished=on_finished)
-            return SimpleNamespace(play=checked_play, close=lambda: None,
+            return SimpleNamespace(prepare=lambda host: None, play=checked_play, close=lambda: None,
                                    ensure_idle=ensure_audio_idle or (lambda: None))
         microphones = []
         class Microphone(CutoffVoiceInput):
+            def prepare(self):
+                """对话测试直接送入事件，无需连接原厂。"""
             def start(self):
                 self.request = SimpleNamespace(MASK_VAD=7)
                 self.set_mask = Mock()

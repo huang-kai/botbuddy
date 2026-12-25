@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""T1、Q1 共用的本地 ROS 节点、音频互斥和服务预检。播放及停止由 NativeMedia 管理。"""
+"""T1、Q1 共用的本地 ROS 节点和音频互斥。媒体预检、播放及停止由 NativeMedia 管理。"""
 from __future__ import annotations
 
 import contextlib
@@ -82,17 +82,19 @@ def audio_session(runtime, factory=None):
 
 
 class RobotAudio:
-    """持有独立的 ROS 上下文和执行器，为门控及媒体播放提供事件处理。"""
-    def __init__(self, checkpoint=None):
-        """门控节点独立处理事件，播报节点在等待时兼顾主会话。"""
+    """每个节点独立处理事件，同一会话只初始化一次 ROS 通信环境。"""
+    def __init__(self, checkpoint=None, *, context=None):
+        """主节点创建上下文，播放节点借用它并保留自己的执行器。"""
         self.checkpoint = checkpoint
         import rclpy
         from rclpy.context import Context
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.signals import SignalHandlerOptions
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-        self.context = Context()
-        rclpy.init(context=self.context, signal_handler_options=SignalHandlerOptions.NO)
+        self.owns_context = context is None
+        self.context = Context() if self.owns_context else context
+        if self.owns_context:
+            rclpy.init(context=self.context, signal_handler_options=SignalHandlerOptions.NO)
         self.node = rclpy.create_node('botbuddy_audio_' + uuid.uuid4().hex[:8], context=self.context)
         self.executor = SingleThreadedExecutor(context=self.context)
         self.executor.add_node(self.node)
@@ -129,21 +131,10 @@ class RobotAudio:
             raise AudioError('音频服务未确认成功，执行结果未知。')
         return result
 
-    def check(self):
-        """确认本机播放和停止服务均已就绪。"""
-        from aimdk_msgs.srv import PlayMediaFile, StopTtsTraceId
-        clients = [self.node.create_client(kind, '/aimdk_5Fmsgs/srv/' + kind.__name__)
-                   for kind in (PlayMediaFile, StopTtsTraceId)]
-        try:
-            ready = [client.wait_for_service(timeout_sec=8) for client in clients]
-            return dict(play_service=ready[0], stop_service=ready[1])
-        finally:
-            for client in clients:
-                self.node.destroy_client(client)
-
     def close(self):
-        """按执行器、节点和上下文的顺序释放 ROS 资源。"""
+        """关闭本节点和执行器，共用的上下文交给主节点最后释放。"""
         self.executor.remove_node(self.node)
         self.executor.shutdown()
         self.node.destroy_node()
-        self.context.shutdown()
+        if self.owns_context:
+            self.context.shutdown()

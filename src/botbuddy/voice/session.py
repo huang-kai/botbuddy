@@ -52,12 +52,6 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh', directional
     logger.info('VOICE_OMNI %s %s', llm_config['model'], llm_config['dialect'])
     speech = SpeechCache(context.runtime / 'tts-cache', config=tts_config)
     with audio_session(context.runtime) as robot:
-        status = robot.check()
-        required = {'play_service': '播放服务', 'stop_service': '停止播放服务'}
-        missing = [label for key, label in required.items() if not status[key]]
-        if missing:
-            raise AudioError('机器人音频接口未就绪：' + '、'.join(missing) + '。未设置语音门控。')
-
         def playback_checkpoint():
             """播放节点负责等待，主节点只排空事件，避免积压的反馈被误判为提前停止。"""
             context.checkpoint()
@@ -187,6 +181,9 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh', directional
                     return microphone.reset_interaction(generation)
 
         try:
+            microphone.prepare()
+            with measure('播放通道预检'):
+                audio_output.prepare(robot)
             microphone.start()
             if bridge:
                 # 冲突在启动、每次请求和运行中检查，无需固定暂停发现。

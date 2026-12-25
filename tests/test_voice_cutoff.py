@@ -97,6 +97,7 @@ class CutoffTests(unittest.TestCase):
         """启动模拟输入并注册测试结束后的清理。"""
         mic = CutoffVoiceInput(self.runtime, self.robot(series), directional=directional)
         self.addCleanup(mic.close)
+        mic.prepare()
         mic.start()
         return mic
 
@@ -668,7 +669,7 @@ class CutoffTests(unittest.TestCase):
             mic = CutoffVoiceInput(self.runtime, robot)
             self.addCleanup(mic.close)
             with self.assertRaisesRegex(AudioError, 'KwsResult'):
-                mic.start()
+                mic.prepare()
         self.assertFalse(self.requests)
 
     def test_missing_service_definitions_fail_before_writing(self):
@@ -704,7 +705,6 @@ class CutoffTests(unittest.TestCase):
                     self.now += .45
         events = iter([*inputs, 'stop'])
         robot.spin = spin
-        robot.check = lambda: dict(play_service=True, stop_service=True)
         played = []
         def play(path, on_finished=None, **kwargs):
             """记录模拟播报并触发完成回调。"""
@@ -723,7 +723,8 @@ class CutoffTests(unittest.TestCase):
             stack.enter_context(patch('botbuddy.integrations.primebot.robot_audio.audio_session',
                                       return_value=contextlib.nullcontext(robot)))
             stack.enter_context(patch('botbuddy.voice.audio.AudioOutput',
-                                     return_value=NS(play=play, close=lambda: None, ensure_idle=lambda: None)))
+                                     return_value=NS(prepare=lambda host: None, play=play, close=lambda: None,
+                                                     ensure_idle=lambda: None)))
             opener = stack.enter_context(patch('urllib.request.build_opener'))
             http = opener.return_value.open
             http.side_effect = [io.BytesIO(r if isinstance(r, bytes) else json.dumps(r).encode()) for r in responses]

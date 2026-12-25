@@ -29,6 +29,9 @@ sequenceDiagram
     participant A as 原厂语音服务
     participant H as 运控板 BotBuddy
     participant P as 本机媒体播放器
+    H->>A: 建立门控客户端，订阅唤醒和应答
+    H->>P: 建立本次会话复用的播放、停止客户端和状态订阅
+    Note over H,P: 确认播放和停止服务可用，状态订阅已匹配
     H->>A: 启动检查通过，写入门控 7 和空规则
     Note over A,H: 等待唤醒，保留唤醒词和应答状态订阅
     A-->>H: KwsResult 识别唤醒词
@@ -72,7 +75,7 @@ sequenceDiagram
 | `/aimdk_5Fmsgs/srv/StopTtsTraceId` | 在取消或异常清理时停止本次尚未结束的播放 |
 | `/botbuddy/PlayTts` | BotBuddy 默认向其他程序提供的文字播报入口，可用 `--sdk-bridge off` 关闭 |
 
-启动时先检查播放与停止服务，再写入门控。首次播报时才创建播放节点和状态订阅。排查“能听见在呢，却听不见回答”时，分别核对[两种播报结束信号](audio-flow.md#两种播报结束信号)。
+启动时直接在本次会话的播放节点上检查三个原厂媒体接口。就绪后才写入门控 7、开放已启用的 `PlayTts` 入口并记录 `VOICE_WAITING_FOR_NATIVE_LISTENING startup`。收到 `PlayTts` 的受理结果后，还要看实际播放的开始和结束反馈。排查“能听见在呢，却听不见回答”时，分别核对[两种播报结束信号](audio-flow.md#两种播报结束信号)。
 
 ### 一句话的起止和超时
 
@@ -102,6 +105,7 @@ sequenceDiagram
 | `VOICE_CONFIRMATION_PENDING` | 已播报确认问题，等待新的录音对本批动作授权 |
 | `SKILL_FALLBACK` | 模型指定了不可用的技能，本批不执行，转入[无工具回答](architecture.md#没有合适的技能时机器人怎么回答) |
 | `TTS_CACHE hit`、`TTS_CACHE miss` | 看回复是否需要合成。若缺少声音，继续核对[原厂播放反馈](audio-flow.md#从回复文字到听见回答) |
+| `MEDIA_ACCEPTED`、`MEDIA_FINISHED` | 对照同一个 `trace_id`，分别确认原厂受理和正常播完。未正常结束时查看 `MEDIA_PLAYBACK_ERROR` 和 `MEDIA_FAILURE` |
 | `TURN_ERROR ValueError` | 后面是抛错函数、行号和经过脱敏、截长的错误原因 |
 | `VOICE_VAD unsubscribed` | 已退订语音分段，独占交接和退出也会释放订阅 |
 | `VOICE_WAITING_FOR_NATIVE_LISTENING` | 等待下一次唤醒。启动时没有 VAD 订阅，所以无需先退订 |
