@@ -124,9 +124,25 @@ def parse_config(content, path):
     return value
 
 
+def _yaml_text(value):
+    """生成便于手工编辑的 YAML，保留中文和键的原有顺序。"""
+    return yaml.safe_dump(value, allow_unicode=True, sort_keys=False, default_flow_style=False)
+
+
 def write_config(path, value):
-    """用 UTF-8 保存 YAML，保留中文和键的原有顺序。"""
-    _write_atomic(path, yaml.safe_dump(value, allow_unicode=True, sort_keys=False, default_flow_style=False))
+    """用 UTF-8 原子保存通用 YAML 配置。"""
+    _write_atomic(path, _yaml_text(value))
+
+
+def write_app_config(path, value):
+    """主配置重新序列化会丢失注释，从随包模板补回仅能手动设置的测向说明。"""
+    text = _yaml_text(value)
+    template = (application_directory() / 'cfg/config.example.yaml').read_text(encoding='utf-8')
+    notes = re.search(r'(?m)(?:^  #.*\n)+(?=  directional_listening:)', template)
+    if notes:
+        text = re.sub(r'(?m)^voice:\n(?:  .*\n)*?(?=  directional_listening:)',
+                      lambda match: match[0] + notes[0], text, count=1)
+    _write_atomic(path, text)
 
 
 def _write_atomic(path, content):

@@ -21,7 +21,7 @@ def dispatch_command(argv=None):
         epilog='日常使用：botbuddy start；首次配置：botbuddy onboard；查看子命令参数：<命令> --help')
     parser.add_argument('--version', action='version', version='BotBuddy ' + __version__)
     commands = parser.add_subparsers(dest='command', metavar='命令')
-    setup = commands.add_parser('onboard', help='配置机器人连接、模型服务、交互语言与音色、定向收音、随包技能')
+    setup = commands.add_parser('onboard', help='配置机器人连接、模型服务、交互语言与音色、随包技能')
     setup.add_argument('--lang', choices=LANGUAGES, help='指定输入和回复语言后选择播报音色，默认普通话')
     update = commands.add_parser('update', help='检查并升级官方框架及已安装技能，保留配置和登录数据')
     update_mode = update.add_mutually_exclusive_group()

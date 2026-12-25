@@ -33,7 +33,7 @@
 
 | 想修改什么 | 文件 |
 | --- | --- |
-| 交互语言、分语言音色、语音缓存、文本模型、日志设置 | `~/.botbuddy/cfg/config.yaml` |
+| 交互语言、分语言音色、定向收音、语音缓存、文本模型、日志设置 | `~/.botbuddy/cfg/config.yaml` |
 | 模型服务的 API Host、API Key、云端目录快照 | `~/.botbuddy/cfg/providers.yaml` |
 | 某个技能的业务设置 | `~/.botbuddy/cfg/skills/<name>/config.yaml`，也可运行 `skill configure` |
 
@@ -52,7 +52,7 @@ voice:
 ```
 
 - `voice.dialect` 决定首选输入语言和固定回复语言。未设置时使用普通话（`zh`），支持混说。
-- `voice.directional_listening` 控制[定向收音 Beta](audio-flow.md#定向收音-beta)。缺省或 `false` 不启动阵列测向。设为 `true` 时，待机仍保持门控 3，同时在机器人内测向以便首次唤醒就能选择方向。阵列音频不保存、不上传。填布尔值，不加引号。也可以在 `botbuddy onboard` 第二步单独切换，重新 `start` 生效。
+- `voice.directional_listening` 仅在配置文件中设置。缺省或 `false` 时关闭[定向收音 Beta](audio-flow.md#定向收音-beta)。设为 `true` 时，机器人根据声音到达各麦克风的时间差，过滤明显偏离最近一次唤醒方向的说话声。待机仍保持门控 3，但持续测向会占用额外的 CPU，可能增加功耗。填布尔值，不加引号，重新启动生效。向导修改语言或音色时会保留手动设置。
 - `voice.tts_voices` 只保存手动更改的音色，键为[语言代码](voice-cutoff.md)，值为对应的[系统音色 ID](../resource/voice/qwen-audio-3.1-tts-flash.yaml)。在菜单选回“默认”就会清除该语言的覆盖值。填写了不兼容的 ID 时，启动会提示重新选择。
 - `botbuddy start --lang zh` 仅本次切换到普通话，使用普通话自己的音色。下一次直接启动仍用粤语和许南川。`botbuddy tts warmup` 也使用已保存的语言和对应音色。
 

@@ -4,7 +4,7 @@ import subprocess
 import zipfile
 
 from botbuddy.config.models import configure_voice_models
-from botbuddy.config.storage import SetupError, application_directory, config_path, parse_config, read_config, write_config
+from botbuddy.config.storage import SetupError, application_directory, parse_config
 from botbuddy.skills.metadata import parse_skill_document
 from botbuddy.skills.manager import install, configure, load_skill_records, discover_skill_records
 
@@ -64,28 +64,19 @@ def configure_robot(ui):
 
 
 def onboard(ui, *, dialect='zh', choose_language=True):
-    """引导用户配置连接、语言、音色和定向收音，再运行所选技能的配置向导。"""
+    """引导用户配置连接、语言和音色，再依次运行所选技能自己的配置向导。"""
     from botbuddy import __version__
-    ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 交互语言与音色、定向收音 → 技能配置')
+    ui.header('BotBuddy ' + __version__, '平台配置 · 机器人连接 → 模型服务 → 交互语言与音色 → 技能配置')
     ui.info('方向键移动，空格多选，回车确认；Ctrl+C 可取消并保留已完成步骤。')
     configure_robot(ui)
     ui.header('1 / 3 · 模型服务')
     connection = ui.confirm('配置模型服务？', default=True)
     if connection:
         configure_voice_models(ui, dialect)
-    ui.header('2 / 3 · 交互语言、音色和收音')
+    ui.header('2 / 3 · 交互语言与音色')
     if not choose_language or connection or ui.confirm('修改交互语言或音色？', default=False):
         from botbuddy.config.models import configure_language
         configure_language(ui, dialect, choose_language)
-    path = config_path('config.yaml')
-    app = read_config(path)
-    voice = app.setdefault('voice', {})
-    current = voice.get('directional_listening', False)
-    enabled = ui.confirm('开启定向收音 Beta，跟随最近一次唤醒方向？待机时也在机内测向，不保存或上传阵列音频。',
-                         default=current is True)
-    if enabled is not current:
-        voice['directional_listening'] = enabled
-        write_config(path, app)
     ui.header('3 / 3 · 安装与配置技能', '技能自行提供配置步骤，使用相同的交互界面')
     index = load_skill_records()
     actual = discover_skill_records()

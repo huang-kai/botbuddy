@@ -3,7 +3,8 @@ import http.client
 import re
 import urllib.error
 
-from botbuddy.config.storage import SetupError, application_directory, config_path, load_app_config, read_config, write_config
+from botbuddy.config.storage import (SetupError, application_directory, config_path, load_app_config,
+                                    read_config, write_app_config, write_config)
 from botbuddy.providers import PROVIDERS, get_provider
 from botbuddy.providers.qianwen.protocols import MODEL_ID
 from botbuddy.providers.errors import TtsError
@@ -82,7 +83,7 @@ def migrate_model_config():
     if not providers_file.exists():
         write_config(providers_file, {provider: settings})
     if not config_file.exists():
-        write_config(config_file, config)
+        write_app_config(config_file, config)
     previous.unlink()
 
 
@@ -214,7 +215,8 @@ def configure_language(ui, dialect, choose_language):
     else:
         voice.pop('tts_voices', None)
     voice['dialect'] = dialect
-    write_config(config, app)
+    voice.setdefault('directional_listening', False)
+    write_app_config(config, app)
     ui.info(f'已选择{language}，音色为{choices[ids[selected]]}。允许混合语言输入，回复固定使用所选语言。')
     if dialect == 'zh':
         ui.info('普通话意图识别 Beta 随技能的 cfg/slots.yaml 自动启用。没有槽位配置的技能继续使用普通 Agent。')
@@ -276,6 +278,6 @@ def configure_model(ui):
                 if ui.choose('部分能力未通过', ['修改并重试', '保存，稍后检查']) == 0:
                     continue
         write_config(config_path('providers.yaml'), providers)
-        write_config(config_path('config.yaml'), config)
+        write_app_config(config_path('config.yaml'), config)
         ui.info('模型选择和 provider 配置已保存。' + ('两项检查通过。' if len(checks) == len(ROLES) and all(v == 'ok' for v in checks.values()) else '仍有能力待验证。'))
         return

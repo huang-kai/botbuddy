@@ -37,6 +37,7 @@ class CliTests(unittest.TestCase):
         for command in ('start', 'simulate', 'onboard', 'skill'):
             self.assertIn(command, output.getvalue())
         self.assertNotIn('--allow-only-voice', output.getvalue())
+        self.assertNotIn('定向收音', output.getvalue())
 
     def test_start_runs_platform_without_requiring_a_business_skill(self):
         registry = Mock(skills={})
@@ -58,23 +59,28 @@ class CliTests(unittest.TestCase):
             run(['start', '--sdk-bridge', 'off'])
         self.assertEqual(serve.call_args.kwargs, {'sdk_bridge': 'off', 'dialect': 'zh', 'directional': False})
 
-    def test_directional_listening_defaults_off_and_can_be_changed_without_models(self):
-        """向导可单独开关定向收音，启动时拒绝含糊的字符串值。"""
+    def test_directional_listening_is_file_only_and_survives_voice_changes(self):
+        """语言和音色向导不显示测向开关，保存时保留手动设置及使用说明。"""
         from botbuddy.config.storage import SetupError, config_path, read_config, write_config
         ui = Mock()
-        ui.confirm.side_effect = [False, False, True, False, False, False]
+        ui.confirm.return_value = False
+        ui.choose.return_value = 0
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
                 patch('botbuddy.cli.wizard.Wizard', return_value=ui), \
                 patch('botbuddy.cli.onboarding.bundled_skills', return_value={}), \
                 patch('botbuddy.cli.commands.Registry', return_value=Mock(skills={})), \
                 patch('botbuddy.voice.session.serve') as serve:
             path = config_path('config.yaml')
-            write_config(path, {'voice': {'dialect': 'yue'}})
             for enabled in (True, False):
+                write_config(path, {'voice': {'dialect': 'zh', 'directional_listening': enabled}})
+                before = path.read_bytes()
                 run(['onboard'])
-                self.assertIn('定向', ui.confirm.call_args.args[0])
-                self.assertIs(ui.confirm.call_args.kwargs['default'], not enabled)
+                self.assertEqual(path.read_bytes(), before)
+                run(['onboard', '--lang', 'yue'])
+                self.assertNotIn('定向', str(ui.method_calls))
+                self.assertNotIn('directional_listening', str(ui.method_calls))
                 self.assertEqual(read_config(path)['voice'], {'dialect': 'yue', 'directional_listening': enabled})
+                self.assertEqual(path.read_text().count('定向收音'), 1)
                 run(['start'])
                 self.assertIs(serve.call_args.kwargs['directional'], enabled)
             write_config(path, {'voice': {'directional_listening': 'false'}})
@@ -92,7 +98,11 @@ class CliTests(unittest.TestCase):
                 patch('botbuddy.cli.onboarding.bundled_skills', return_value={}), \
                 patch('urllib.request.build_opener') as cloud:
             run(['onboard'])
-            self.assertEqual(read_config(config_path('config.yaml'))['voice']['dialect'], 'zh')
+            path = config_path('config.yaml')
+            self.assertEqual(read_config(path)['voice'], {'dialect': 'zh', 'directional_listening': False})
+            self.assertNotIn('定向', str(ui.method_calls))
+            for word in ('定向收音', '时间差', '唤醒', '待机', 'CPU', '功耗', '不上传'):
+                self.assertIn(word, path.read_text())
             self.assertIn('普通话', ui.choose.call_args_list[0].args[1][0])
             self.assertIn('龙安灵心', ui.choose.call_args.args[1][0])
             self.assertIn('cfg/slots.yaml', str(ui.info.call_args_list))
@@ -101,7 +111,7 @@ class CliTests(unittest.TestCase):
     def test_onboard_select_language_without_reentering_key_then_override_once(self):
         from botbuddy.config.storage import config_path, read_config, write_config
         ui = Mock()
-        ui.confirm.side_effect = [False, True, False]
+        ui.confirm.side_effect = [False, True]
         def select(label, choices, default):
             self.assertIn('粤语', choices[default])
             return next(i for i, choice in enumerate(choices) if '保加利亚语' in choice)
@@ -120,7 +130,8 @@ class CliTests(unittest.TestCase):
             self.assertEqual(serve.call_args.kwargs['dialect'], 'bg')
             run(['start', '--lang', 'ar'])
             self.assertEqual(serve.call_args.kwargs['dialect'], 'ar')
-            self.assertEqual(read_config(config)['voice'], {'dialect': 'bg', 'speech_cache_entries': 12})
+            self.assertEqual(read_config(config)['voice'], {'dialect': 'bg', 'speech_cache_entries': 12,
+                                                          'directional_listening': False})
             self.assertEqual(providers.read_bytes(), before)
             ui.ask.assert_not_called()
             cloud.assert_not_called()
@@ -142,7 +153,7 @@ class CliTests(unittest.TestCase):
     def test_onboard_dialect_reuses_credentials_and_keeps_legacy_settings(self):
         from botbuddy.config.storage import config_path, read_config, write_config
         ui = Mock()
-        ui.confirm.side_effect = [True, False]
+        ui.confirm.side_effect = [True]
         ui.ask.side_effect = lambda label, default, **options: default
         ui.choose.return_value = 1
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
@@ -157,6 +168,7 @@ class CliTests(unittest.TestCase):
             run(['onboard', '--lang', 'yue'])
             self.assertEqual(read_config(config), {'llm': 'qianwen:qwen-plus',
                                                    'voice': {'dialect': 'yue', 'speech_cache_entries': 9,
+                                                             'directional_listening': False,
                                                              'tts_voices': {'yue': 'longanhuan_v3.1'}}})
             self.assertEqual(read_config(providers), {'qianwen': settings})
             self.assertEqual(providers.stat().st_mode & 0o777, 0o600)

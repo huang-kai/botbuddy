@@ -61,7 +61,7 @@ botbuddy start --lang yue    # 退出上一场会话后，临时改用粤语
 
 在向导第二步选好语言后，就能**选择播报音色**。首次按回车使用默认音色。BotBuddy 会按语言分别记住你的选择。只有一种可用音色时，向导会显示名称并自动采用。详见[语言与音色](docs/multilingual-voice.md)。
 
-同一步可以单独开关[定向收音 Beta](docs/audio-flow.md#定向收音-beta)，默认关闭。打开后，机器人在待机时也会在机内测向，阵列音频不保存、不上传。每次唤醒都会重新选择方向。无法可靠判断时按普通方式收音。也可以在 `~/.botbuddy/cfg/config.yaml` 中修改 `voice.directional_listening`，下次启动生效。
+[定向收音 Beta](docs/audio-flow.md#定向收音-beta) 默认关闭。需要过滤其他方向的说话声时，手动将 `~/.botbuddy/cfg/config.yaml` 中的 `voice.directional_listening` 设为 `true`，重新启动 BotBuddy。每次唤醒都会更新方向。开启后待机时也会占用额外的 CPU 资源，可能增加功耗。
 
 设备缺少门控接口时会停止启动。详见[语言选择与技能兼容性](docs/voice-cutoff.md)和[三种语言的实测记录](docs/voice-eval.md)。
 
