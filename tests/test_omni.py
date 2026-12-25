@@ -34,6 +34,8 @@ class OmniTests(unittest.TestCase):
                 'arguments': json.dumps(dict(skill='yeelight', path='SKILL.md'))}}
         with patch('botbuddy.core.planner.chat', side_effect=[{'tool_calls': [call]}, {'content': '?'}]) as chat:
             plan_audio(b'ab' * 4000, registry, {'dialect': '粤语'})
+        self.assertIn('actions', chat.call_args.args[0][0]['content'])
+        self.assertIn('必填', chat.call_args.args[0][0]['content'])
         result = json.loads(chat.call_args.args[0][-1]['content'])['actions']['set_power']
         self.assertNotIn('confirmation', result)
         self.assertEqual(result['required'], ['power', 'scope', 'room', 'device'])
@@ -61,8 +63,9 @@ class OmniTests(unittest.TestCase):
                 self.assertIn('混说', system['content'])
                 self.assertIn('否定', system['content'])
                 self.assertIn('自然的' + name, system['content'])
-                self.assertIn('actions', system['content'])
-                self.assertIn('必填', system['content'])
+                self.assertNotIn('read_skill_file', system['content'])
+                self.assertNotIn('execute_tasks', system['content'])
+                self.assertEqual([t['function']['name'] for t in body['tools']], ['voice_control'])
                 self.assertEqual(audio['content'][0]['type'], 'input_audio')
                 words = body['tools'][-1]['function']['parameters']['properties']['words']['enum']
                 self.assertNotIn('确认', words)
@@ -83,6 +86,25 @@ class OmniTests(unittest.TestCase):
             self.assertTrue(claims_action(text), text)
         for text in ('你想開邊盞燈？', '我可以幫你熄燈。', '要唔要我依家幫你開燈？', '已经开始介绍。'):
             self.assertFalse(claims_action(text), text)
+
+    def test_missing_skill_keeps_language_and_history_without_old_tool_instructions(self):
+        """回传失败原因时保留原问题、上下文和交互语言，取消要求调用技能的指令。"""
+        from botbuddy.core.planner import plan_audio
+        from test_voice import VoiceRegistry
+        history = [{'role': 'assistant', 'content': 'どの都市ですか？'}]
+        call = {'type': 'function', 'id': 'ctx', 'function': {
+            'name': 'get_skill_context', 'arguments': json.dumps({'skill': 'weather'})}}
+        with patch('botbuddy.core.planner.chat', side_effect=[
+                {'tool_calls': [call]}, {'content': '今の天気は確認できません。'}]) as chat:
+            result = plan_audio(b'ab' * 4000, VoiceRegistry(), {'dialect': '日语', 'language': 'ja'}, history)
+        self.assertEqual(result, {'reply': '今の天気は確認できません。', 'tasks': []})
+        messages, tools, _ = chat.call_args.args
+        self.assertEqual(tools, [])
+        self.assertIn('日语', messages[0]['content'])
+        self.assertNotIn('execute_tasks', messages[0]['content'])
+        self.assertEqual(messages[1], history[0])
+        self.assertEqual(messages[2], chat.call_args_list[0].args[0][2])
+        self.assertEqual(messages[-1]['tool_call_id'], 'ctx')
 
     def test_new_request_during_confirmation_cannot_approve_the_old_plan(self):
         """确认期间提出新要求时不能放行上一项操作。"""

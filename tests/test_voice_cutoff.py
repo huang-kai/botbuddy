@@ -565,6 +565,27 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(played, [wav])
         self.assertEqual([mask for mask, _ in self.requests], [3, 7, 3, 7, 63])
 
+    def test_empty_catalog_recovers_unavailable_skill_on_same_audio_turn(self):
+        """重放空目录误读技能，核对同一段 WAV 继续问答并且只播模型的回答。"""
+        from test_tts import tts_fixture
+        wav, result = tts_fixture()
+        call = {'type': 'function', 'id': 'absent', 'function': {
+            'name': 'read_skill_file', 'arguments': json.dumps({'skill': 'weather', 'path': 'SKILL.md'})}}
+        text = '我现在查不到实时天气。'
+        played, requests = self.dialogue(['wake', 1, 3], [
+            {'choices': [{'finish_reason': 'tool_calls', 'message': {'tool_calls': [call]}}]},
+            {'choices': [{'finish_reason': 'stop', 'message': {'content': text}}]}, result, wav])
+        first, second, tts, download = requests
+        initial, fallback = json.loads(first.data), json.loads(second.data)
+        self.assertEqual([t['function']['name'] for t in initial['tools']], ['voice_control'])
+        self.assertNotIn('tools', fallback)
+        self.assertNotIn('response_format', fallback)
+        self.assertEqual(initial['messages'][1], fallback['messages'][1])
+        self.assertEqual(fallback['messages'][1]['content'][0]['type'], 'input_audio')
+        self.assertEqual(json.loads(tts.data)['input']['text'], text)
+        self.assertEqual(played, [wav])
+        self.assertEqual([mask for mask, _ in self.requests], [3, 7, 3, 7, 63])
+
     def test_exclusive_release_invalidates_old_callbacks_and_expired_answers(self):
         """交还独占交互时废弃旧回调与过期回答。"""
         mic = self.microphone()

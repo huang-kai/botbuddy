@@ -149,9 +149,51 @@ def planning_context(context):
     def test_reference_and_context_reads_are_scoped_to_activated_skill(self):
         for message in (tool('read_skill_file', {'skill': 'hello', 'path': 'src/actions.py'}, 'read'),
                         tool('get_skill_context', {'skill': 'hello'}, 'context'),
-                        tool('read_skill_file', {'skill': 'missing', 'path': 'SKILL.md'}, 'missing')):
+                        tool('read_skill_file', {'skill': 'hello'}, 'bad-args')):
             with self.subTest(message=message), patch('botbuddy.core.planner.chat', return_value=message), self.assertRaises(ValueError):
                 plan('测试', self.registry)
+
+    def test_no_skills_answers_text_without_advertising_tools(self):
+        """空目录下的知识问答一轮结束，不要求模型读取技能。"""
+        registry = Registry(self.root / 'empty')
+        self.addCleanup(registry.close)
+        with patch('botbuddy.core.planner.chat', return_value={'content': '二。'}) as chat:
+            result = plan('一加一等于几？', registry)
+        self.assertEqual(result, {'reply': '二。', 'tasks': []})
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(chat.call_args.args[1], [])
+        self.assertNotIn('read_skill_file', chat.call_args.args[0][0]['content'])
+
+    def test_missing_skill_returns_tool_result_without_read_or_execution(self):
+        """已装其他技能时，缺失的技能也只能触发一次无工具回答。"""
+        missing = dict(self.task, id='missing', skill='missing')
+        for message in (tool('read_skill_file', {'skill': 'missing', 'path': 'SKILL.md'}, 'missing'),
+                        tool('get_skill_context', {'skill': 'missing'}, 'missing'),
+                        tool('execute_tasks', {'tasks': [self.task, missing]}, 'missing')):
+            with self.subTest(message=message), patch.object(self.registry, 'read_file') as read, \
+                    patch('botbuddy.core.planner.chat', side_effect=[message, {'content': '我无法查询实时天气。'}]) as chat:
+                result = plan('今天天气如何？', self.registry)
+                self.assertEqual(result, {'reply': '我无法查询实时天气。', 'tasks': []})
+                self.assertEqual(chat.call_count, 2)
+                history, tools, _ = chat.call_args.args
+                self.assertEqual(tools, [])
+                self.assertEqual(history[1]['content'], '今天天气如何？')
+                feedback = next(m for m in history if m['role'] == 'tool')
+                self.assertEqual(feedback['tool_call_id'], 'missing')
+                self.assertEqual(json.loads(feedback['content'])['error_code'], 'skill_unavailable')
+                read.assert_not_called()
+                self.assertFalse(self.calls.exists())
+
+    def test_missing_skill_reply_cannot_start_another_action_or_claim_success(self):
+        """兜底模型即使再次要求执行或声称已执行，也不能形成计划或继续请求。"""
+        missing = tool('read_skill_file', {'skill': 'missing', 'path': 'SKILL.md'}, 'missing')
+        for reply in (self.responses()[0], self.responses()[2], {'content': '已经打开客厅灯。'}):
+            with self.subTest(reply=reply), patch('botbuddy.core.planner.chat', side_effect=[missing, reply]) as chat:
+                result = plan('打开灯', self.registry)
+                self.assertFalse(result['tasks'])
+                self.assertNotIn('已经打开', result['reply'])
+                self.assertEqual(chat.call_count, 2)
+                self.assertFalse(self.calls.exists())
 
     def test_invalid_arguments_are_rejected_before_any_execution(self):
         task = dict(self.task, args={'name': '世界', 'command': 'unexpected'})
