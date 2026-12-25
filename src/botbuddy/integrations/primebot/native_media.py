@@ -1,37 +1,14 @@
 """在运控板播放本地提示音，按本次 trace 确认播放和停止。"""
-from contextlib import contextmanager
 import logging
-import tempfile
 import time
 import uuid
 from pathlib import Path
 
 from botbuddy.integrations.primebot.robot_audio import AudioError
 from botbuddy.providers.errors import TtsError
-from botbuddy.voice.audio_format import MAX_BYTES, prompt_pcm, wav_16k
+from botbuddy.voice.audio_format import MAX_BYTES, validate_wav
 
 logger = logging.getLogger(__name__)
-
-
-@contextmanager
-def playback_wav(path):
-    """直接使用 16 kHz 文件，仅为 24 kHz 旧缓存或其他音源创建临时文件。"""
-    try:
-        if not isinstance(path, Path) or path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
-            raise AudioError('提示音路径无效或文件过大。')
-        rate, pcm = prompt_pcm(path.read_bytes())
-    except (OSError, TtsError) as error:
-        raise AudioError('无法读取本地提示音：' + str(error)) from None
-    if rate == 16000:
-        yield path.absolute(), len(pcm) / 32000
-        return
-
-    import audioop
-    data, _ = audioop.ratecv(pcm, 2, 1, rate, 16000, None)
-    with tempfile.TemporaryDirectory(prefix='botbuddy-media-', dir='/tmp') as directory:
-        converted = Path(directory) / 'audio.wav'
-        converted.write_bytes(wav_16k(data))
-        yield converted, len(data) / 32000
 
 
 def matched_publishers(subscription):
@@ -195,18 +172,23 @@ class NativeMedia:
         self.submitted = False
 
     def play(self, path, on_finished=None):
-        """确认自然结束后先恢复接话，再释放本轮的临时资源。"""
-        with playback_wav(path) as (local, duration):
-            try:
-                self.start(local, duration)
-                while True:
-                    self.robot.spin()
-                    if self.poll():
-                        if on_finished is not None:
-                            on_finished()
-                        return
-            finally:
-                self.stop()
+        """只提交原厂可直接读取的本地 WAV，自然结束后立即通知会话接话。"""
+        try:
+            if not isinstance(path, Path) or path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
+                raise AudioError('提示音路径无效或文件过大。')
+            duration = validate_wav(path.read_bytes())
+        except (OSError, TtsError) as error:
+            raise AudioError('无法读取本地提示音：' + str(error)) from None
+        try:
+            self.start(path.absolute(), duration)
+            while True:
+                self.robot.spin()
+                if self.poll():
+                    if on_finished is not None:
+                        on_finished()
+                    return
+        finally:
+            self.stop()
 
     def close(self):
         """先停止当前播报，再释放客户端和状态订阅。"""

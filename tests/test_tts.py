@@ -14,7 +14,7 @@ from botbuddy.voice.speech_cache import SpeechCache, NETWORK_ERROR_PROMPT
 from botbuddy.voice.audio_format import validate_wav
 
 
-def tts_fixture(rate=24000):
+def tts_fixture(rate=16000):
     """模拟百炼返回的 10 毫秒单声道 WAV 和短时下载地址。"""
     output = io.BytesIO()
     with wave.open(output, 'wb') as audio:
@@ -171,33 +171,46 @@ class TtsTests(unittest.TestCase):
 
 
 def wav():
-    output = io.BytesIO()
-    with wave.open(output, 'wb') as audio:
-        audio.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
-        audio.writeframes(b'\0\0' * 240)
-    return output.getvalue()
+    """返回可直接交给原厂播放的提示音。"""
+    return tts_fixture()[0]
 
 
 class SpeechCacheTests(unittest.TestCase):
-    def test_voice_upgrade_reuses_existing_24k_cache_without_request(self):
-        """同一音色的历史缓存继续命中，换采样率不触发第二次付费合成。"""
+    def test_voice_upgrade_regenerates_legacy_cache_only_on_demand(self):
+        """旧缓存不送播，同一句首次使用时重新合成一次，随后复用。"""
+        import hashlib
         from botbuddy.providers.qianwen import voice_models
         _, config = voice_models({'api_host': 'dashscope.aliyuncs.com', 'api_key': 'fixture'}, 'zh')
         old_key = json.dumps(['qianwen', 'qwen-audio-3.1-tts-flash',
                               'https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
                               'longanlingxin_v3.1', 'pcm16-24k-v1'])
         with tempfile.TemporaryDirectory() as root:
-            old = SpeechCache(root, Mock(return_value=wav()), identity=old_key).prepare('我在。')
-            with patch('urllib.request.build_opener', side_effect=AssertionError('不能重新合成')):
-                current = SpeechCache(root, config=config).prepare('我在。')
-            self.assertEqual(current, old)
+            old = Path(root) / (hashlib.sha256((old_key + '\0我在。').encode()).hexdigest() + '.wav')
+            old.write_bytes(tts_fixture(24000)[0])
+            with patch('botbuddy.voice.speech_cache.synthesize_wav', return_value=wav()) as synth:
+                cache = SpeechCache(root, config=config, limit=1)
+                synth.assert_not_called()
+                current = cache.prepare('我在。')
+                self.assertEqual(cache.prepare('我在。'), current)
+                synth.assert_called_once_with('我在。', config)
+            self.assertFalse(old.exists())
             self.assertEqual(current.read_bytes(), wav())
+
+    def test_unplayable_synthesis_is_not_cached(self):
+        """合成服务若忽略采样率请求，不缓存不匹配的音频。"""
+        with tempfile.TemporaryDirectory() as root:
+            cache = SpeechCache(root, Mock(return_value=tts_fixture(24000)[0]))
+            with self.assertRaisesRegex(TtsError, '16 kHz'):
+                cache.prepare('你好。')
+            self.assertEqual(list(Path(root).iterdir()), [])
 
     def test_network_notice_is_available_without_cache_or_cloud(self):
         with tempfile.TemporaryDirectory() as root:
             synth = Mock(side_effect=TimeoutError('offline'))
             cache = SpeechCache(root, synth, limit=1)
             path = cache.prepare(NETWORK_ERROR_PROMPT)
+            with wave.open(str(path)) as audio:
+                self.assertEqual(audio.getparams()[:3], (1, 2, 16000))
             self.assertGreater(validate_wav(path.read_bytes()), 0)
             self.assertEqual(list(Path(root).iterdir()), [])
             # 缓存清空及更换模型都不会删除或重新合成故障提示。

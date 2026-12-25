@@ -1,4 +1,4 @@
-"""使用现有北京地域百炼配置生成千问提示音，输出 SDK 可播放的 WAV。"""
+"""通过北京地域百炼合成 WAV，独立导出保留合成服务的原始采样率。"""
 import argparse
 import http.client
 import json
@@ -14,6 +14,10 @@ from .protocols import tts_protocol, tts_request
 from botbuddy.core.timing import measure
 from botbuddy.providers.errors import TtsError, TtsNetworkError, is_network_error
 from botbuddy.voice.audio_format import MAX_BYTES, validate_wav
+
+
+# 独立合成也支持输出 24 kHz 的模型，语音缓存和播放器仍只接受 16 kHz。
+SYNTHESIS_RATES = (16000, 24000)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -48,12 +52,12 @@ def normalize_wav(data):
         struct.pack_into('<I', header, 4, len(data) - 8)
         struct.pack_into('<I', header, 40, len(data) - 44)
         data = bytes(header) + data[44:]
-    validate_wav(data)
+    validate_wav(data, rates=SYNTHESIS_RATES)
     return data
 
 
 def synthesize_wav(text, config=None):
-    """根据模型协议请求合成，取得并校验可供播放器使用的 WAV。"""
+    """根据模型协议请求合成，校验返回的原始 WAV。"""
     if not isinstance(text, str) or not text.strip() or len(text) > 100:
         raise TtsError('首版提示语须为 1 至 100 字。')
     if config is None:
@@ -114,7 +118,7 @@ def main():
         fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'wb') as output:
             output.write(data)
-        print(f'TTS 合成成功：{validate_wav(data):.2f} 秒；未播放。')
+        print(f'TTS 合成成功：{validate_wav(data, rates=SYNTHESIS_RATES):.2f} 秒；未播放。')
         return 0
     except KeyboardInterrupt:
         print('已取消。', file=sys.stderr)

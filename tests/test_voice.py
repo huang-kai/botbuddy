@@ -86,7 +86,7 @@ class DialogueTests(unittest.TestCase):
         mic.deadline = float('inf')
         player = self.prompt_player()
         def answer():
-            """刚收到播放结束反馈就接话，此时临时文件尚未清理。"""
+            """刚收到播放结束反馈就接话，此时播放锁尚未释放。"""
             mic.listen(0)
             for state in (1, 3):
                 mic.on_audio(SimpleNamespace(event_id='turn', vad_state=state,

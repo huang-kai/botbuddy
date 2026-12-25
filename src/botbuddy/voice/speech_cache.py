@@ -14,8 +14,8 @@ from botbuddy.config.storage import application_directory, load_app_config
 
 logger = logging.getLogger(__name__)
 
-# 保持已有缓存键稳定，采样率始终以文件头为准，升级无需再次付费合成。
-CACHE_TAG = 'pcm16-24k-v1'
+# 新键只存原厂可直接播放的文件，旧条目随缓存容量上限自然淘汰。
+CACHE_TAG = 'pcm16-16k-v1'
 IDENTITY = 'custom-synthesizer-' + CACHE_TAG
 DEFAULTS = load_app_config()['voice']
 COMMON_PROMPTS = {

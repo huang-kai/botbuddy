@@ -279,7 +279,7 @@ class ModelConfigurationTests(unittest.TestCase):
         from botbuddy.voice.speech_cache import SpeechCache
         sample = io.BytesIO()
         with wave.open(sample, 'wb') as audio:
-            audio.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
+            audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
             audio.writeframes(b'\0\0' * 240)
         adapter = ModuleType('botbuddy.providers.test_only')
         adapter.build_config = lambda role, model, settings, options: {

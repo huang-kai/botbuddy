@@ -369,23 +369,19 @@ class NativeMediaTests(unittest.TestCase):
         self.assertFalse(p.submitted)
         p.call.assert_not_called()
 
-    def test_open_listen_before_file_cleanup_after_confirmed_end(self):
-        """旧缓存先转为 16 kHz，自然结束回调可用时文件仍在，之后清理。"""
+    def test_non_native_rate_cannot_reach_player_or_reopen_listening(self):
+        """拒绝过期的 24 kHz 文件，不提交服务请求，也不调用接话回调。"""
         player = self.player()
         player.robot, player.start, player.stop = Mock(), Mock(), Mock()
         player.poll = lambda: True
-        def listen():
-            converted, duration = player.start.call_args.args
-            with wave.open(str(converted)) as wav:
-                self.assertEqual(wav.getparams()[:4], (1, 2, 16000, 16000))
-            self.assertEqual(duration, 1)
+        opened = Mock()
         with TemporaryDirectory() as directory:
-            path = Path(directory) / 'tts.wav'
+            path = Path(directory) / 'old.wav'
             with wave.open(str(path), 'wb') as output:
                 output.setparams((1, 2, 24000, 0, 'NONE', ''))
                 output.writeframes(bytes(48000))
-            opened = Mock(side_effect=listen)
-            player.play(path, on_finished=opened)
-            opened.assert_called_once_with()
-            self.assertFalse(player.start.call_args.args[0].exists())
-            self.assertTrue(path.is_file())
+            with self.assertRaisesRegex(AudioError, '16 kHz'):
+                player.play(path, on_finished=opened)
+            player.start.assert_not_called()
+            opened.assert_not_called()
+            self.assertEqual(list(path.parent.iterdir()), [path])

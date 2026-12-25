@@ -10,6 +10,12 @@
 
 本分支的 T1 和 Q1 都需要 `SetVoiceCutoff`、`KwsResult`、`TtsResult` 和 `VadResult`。请先核对[机载接口、全局规则和恢复方法](voice-cutoff.md)。模型服务只需配置北京地域的百炼 Host 和 Key。Host 支持 `dashscope.aliyuncs.com` 或控制台提供的 `WorkspaceId.cn-beijing.maas.aliyuncs.com`。向导在本地校验参数格式，模型权限和额度需要通过实际请求核实。
 
+### 播报依赖与旧缓存
+
+原厂播放器直接读取 16 kHz 单声道 PCM16 WAV。BotBuddy 的安装、启动和播报均无需 FFmpeg。使用天气屏幕或视频等独立技能时，请另外检查技能说明，保留这些功能需要的媒体组件。
+
+升级后会使用新的[语音缓存](audio-flow.md#从回复文字到听见回答)。已有配置和已安装技能保持原样。首次合成一条提示语可能产生百炼费用，无须先清空运行目录。
+
 ### 安装框架
 
 将 `feat/voice-cutoff-omni` 分支源码复制到机器人，在包含 `main.py` 的 BotBuddy 目录执行以下命令。使用 RPK 时，请确认它由本分支构建。

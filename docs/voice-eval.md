@@ -57,7 +57,7 @@
 PYTHONPATH=src python3 tests/voice_eval/summarize.py tests/voice_eval/2026-12-23.jsonl
 ```
 
-重新合成需要 macOS 对应音色和 FFmpeg。使用已有 WAV 时跳过 `prepare.py`。请单独建临时目录，避免将录音、账号或日志提交到仓库。只有下面的 `evaluate.py --live` 会请求付费推理服务，配置文件须为权限 600 的百炼连接文件。示例使用相邻 BotSkills 仓库的固定提交。
+当前脚本使用 macOS 的 `say` 和对应音色直接输出 16 kHz WAV，无需 FFmpeg。新生成的波形可能与历史评测样本不同。使用已有 WAV 时跳过 `prepare.py`。请单独建临时目录，避免将录音、账号或日志提交到仓库。只有下面的 `evaluate.py --live` 会请求付费推理服务，配置文件须为权限 600 的百炼连接文件。示例使用相邻 BotSkills 仓库的固定提交。
 
 ```bash
 work=$(mktemp -d)

@@ -46,14 +46,15 @@ flowchart TD
     Hit -->|无| Cloud["百炼按选定音色合成 16 kHz WAV"]
     Cloud --> Save["校验并保存到本机缓存"] --> Check
     Offline["随包断网提示音"] --> Check
-    Check -->|16 kHz| Local["原厂播放器读取缓存原文件"]
-    Check -->|24 kHz| Convert["仅本次重采样到 16 kHz"] --> Temp["原厂播放器读取临时文件"]
+    Check -->|16 kHz 单声道 PCM16| Local["原厂播放器直接读取本地 WAV"]
+    Check -->|格式或内容异常| Reject["报告错误，不提交播放"]
     Local --> Status["按 trace_id 匹配开始和结束反馈"]
-    Temp --> Status
-    Status -->|确认最后一段播完| Listen["立即恢复接话，再清理临时文件"]
+    Status -->|确认最后一段播完| Listen["立即恢复接话，重新计时 30 秒"]
 ```
 
-已核对的 T1 固件在 `PlayMediaFileRequest.msg` 中约定 16 kHz 单声道，暂不支持用 `sample_rate` 切换播放采样率。因此[百炼合成请求](../src/botbuddy/providers/qianwen/protocols.py)在 `input` 中设置 `"format": "wav"` 和 `"sample_rate": 16000`，详见[百炼 HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-http-api)。16 kHz 文件直接按本机路径提交，不再生成第二份 WAV。旧缓存、部分其他合成接口和随包断网提示音仍可能是 24 kHz。此时只转换采样率，原文件保留，也不会再请求一次合成。
+已核对的 T1 固件在 `PlayMediaFileRequest.msg` 中约定 16 kHz 单声道，暂不支持用 `sample_rate` 切换播放采样率。因此[百炼合成请求](../src/botbuddy/providers/qianwen/protocols.py)在 `input` 中设置 `"format": "wav"` 和 `"sample_rate": 16000`，详见[百炼 HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-http-api)。宿主直接提交本机 WAV 文件路径。断网提示音也已按相同格式随包提供。播放时无需重采样或创建临时音频文件。
+
+新版更换了缓存键。升级时不批量合成语音。第一次用到某句提示语时才向百炼请求，随后复用新缓存。旧文件按最近使用时间随容量上限淘汰。若合成服务返回 24 kHz 或损坏的音频，宿主不会将其写入播放缓存。独立合成工具仍可导出其模型支持的原始 WAV。
 
 [宿主播放器](../src/botbuddy/voice/audio.py)只接收本地单声道 PCM16 WAV。音频锁保证前一条播报清理完再播下一条。原厂服务受理请求之后，[媒体客户端](../src/botbuddy/integrations/primebot/native_media.py)还要核对同一个 `trace_id` 的开始、结束和实际播放时长。缺少结束反馈时，不把它当作正常播完。播放期间主会话继续处理唤醒事件，新的唤醒会让旧回复的接话回调失效。
 

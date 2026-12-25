@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import wave
 
 VOICES = {'yue': 'Sinji', 'ar': 'Majed', 'bg': 'Daria'}
@@ -22,17 +21,14 @@ def read_pcm(path):
 
 
 def prepare(directory):
-    """按固定语料生成各语言的合成样本，转换成与原厂 VAD 一致的采样格式。"""
+    """由系统音色直接生成与原厂 VAD 采样格式一致的 WAV。"""
     directory.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        raw = str(Path(tmp) / 'sample.aiff')
-        for index, (lang, voice) in enumerate(VOICES.items()):
-            for identifier, _, *examples in CASES:
-                path = directory / f'{lang}-{identifier}.wav'
-                subprocess.run(['say', '-v', voice, '-o', raw, examples[index]], check=True)
-                subprocess.run(['ffmpeg', '-nostdin', '-y', '-v', 'error', '-i', raw,
-                                '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', path], check=True)
-                print(path.name, round(len(read_pcm(path)) / 32000, 3))
+    for index, (lang, voice) in enumerate(VOICES.items()):
+        for identifier, _, *examples in CASES:
+            path = directory / f'{lang}-{identifier}.wav'
+            subprocess.run(['say', '-v', voice, '-o', path, '--file-format=WAVE',
+                            '--data-format=LEI16@16000', examples[index]], check=True)
+            print(path.name, round(len(read_pcm(path)) / 32000, 3))
 
 
 if __name__ == '__main__':
