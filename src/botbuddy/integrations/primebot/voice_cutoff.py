@@ -14,7 +14,7 @@ TTS = '/aima/agent/tts_result'
 VAD = '/aima/agent/vad_result'
 MERGE_SECONDS = .4
 WAKE_REPLY_WAIT = 1.5
-WAKE_REPLY_LIMIT = 3
+WINDOW_SECONDS = 30
 
 
 def cutoff_types():
@@ -52,9 +52,11 @@ def stamp_ns(msg):
 
 class CutoffVoiceInput:
     """管理唤醒、收音、暂停和独占交接，按会话编号隔离旧事件。"""
-    def __init__(self, runtime, robot):
+    def __init__(self, runtime, robot, *, directional=False):
         """先以静音状态创建有界事件队列，此时尚未接管原厂门控。"""
+        from .voice_direction import WakeDirection
         self.runtime, self.robot = runtime, robot
+        self.direction = WakeDirection() if directional else None
         self.events = queue.Queue(maxsize=16)
         self.closed = threading.Event()
         self.generation = 0
@@ -94,6 +96,8 @@ class CutoffVoiceInput:
                 break
         if returning:
             self.set_mask(self.request.MASK_KWS, force=True)
+            if self.direction:
+                self.direction.start(self.runtime)
         return self.generation
 
     def suspend_interaction(self, generation):
@@ -101,6 +105,9 @@ class CutoffVoiceInput:
         if self.current(generation):
             self.reset_interaction(generation)
             self.phase = 'exclusive'
+            self.set_mask(self.request.MASK_KWS)
+            if self.direction:
+                self.direction.close()
         return self.generation
 
     def start(self):
@@ -153,51 +160,67 @@ class CutoffVoiceInput:
             self.wake = self.buffer = None
             self.deadline, self.spoken_at = 0, None
             self.set_mask(self.request.MASK_KWS)
+            if self.direction:
+                # 等待阶段只测时差，首次唤醒才有同一时刻的方向参照。
+                self.direction.reset()
+                self.direction.start(self.runtime)
             self.opened_at_ns = self.robot.node.get_clock().now().nanoseconds
             self.phase = 'waiting'
 
     def idle(self, generation):
-        """处理或播音前暂停 VAD，保留原会话的接话期限。"""
+        """处理和播音期间仅在本地丢弃分段，避免重新开门时漏掉句首。"""
         if self.current(generation) and self.phase != 'exclusive':
-            self.phase, self.buffer = 'muted', None
-            self.set_mask(self.request.MASK_KWS)
+            self.phase, self.buffer, self.merge_until = 'muted', None, None
 
     def window_expired(self):
-        """以最近一句的结束时间或本次唤醒时间判断是否仍可接话。"""
-        deadline = self.spoken_at + 30 if self.spoken_at is not None else self.deadline
+        """长任务结束时，以上次用户说完或机器人播完的时间判断是否还需要提问。"""
+        deadline = self.spoken_at + WINDOW_SECONDS if self.spoken_at is not None else self.deadline
         return time.monotonic() >= deadline
 
-    def listen(self, generation, *, reset_deadline=True):
-        """仅在有效窗口内开启分句，噪声不延长原期限。"""
+    def playback_finished(self, generation):
+        """重置接话期限，不改变当前的本地收音状态。"""
+        if self.current(generation) and self.phase == 'muted':
+            self.spoken_at = None
+            self.deadline = time.monotonic() + WINDOW_SECONDS
+
+    def listen(self, generation, *, reset_deadline=True, opened_at_ns=0):
+        """从最后一次播报完成开始计时，未播报的噪声沿用此前的截止时间。"""
         if self.error:
             raise self.error
         if not self.current(generation) or self.phase in ('waiting', 'waking', 'exclusive'):
             return
-        if reset_deadline and self.spoken_at is not None:
-            self.deadline = self.spoken_at + 30
+        if reset_deadline:
+            self.playback_finished(generation)
         self.spoken_at = None
         if time.monotonic() >= self.deadline:
             self.wait_for_listening(generation)
             self.emit('timeout')
             return
-        self.opened_at_ns = self.robot.node.get_clock().now().nanoseconds
+        self.opened_at_ns = opened_at_ns or self.robot.node.get_clock().now().nanoseconds
         self.phase = 'listening'
         self.set_mask(self.request.MASK_VAD)
 
     def on_wake(self, msg):
         """新唤醒撤销半句和待合并音频，防止把唤醒词本身作为用户指令。"""
-        if self.closed.is_set() or self.phase not in ('waiting', 'waking', 'listening'):
+        if self.closed.is_set() or self.error or self.phase == 'exclusive':
+            return
+        if self.phase == 'muted' and (not self.deadline or self.mask != self.request.MASK_VAD):
             return
         stamp = stamp_ns(msg)
         if (not msg.keyword.strip() or not msg.event_id or msg.event_id in self.recent_wakes
                 or (stamp and stamp < self.opened_at_ns)):
             return
+        if self.phase != 'waiting':
+            # 同一窗口内换人唤醒。撤销旧事件，旧播报完成回调也不能再开放收音。
+            self.reset_interaction(self.generation)
         self.phase, self.wake = 'waking', msg.event_id
         self.recent_wakes.append(self.wake)
         self.buffer = self.merge_until = self.spoken_at = None
         self.opened_at_ns = stamp or self.robot.node.get_clock().now().nanoseconds
-        self.woke_at, self.reply_state = time.monotonic(), 0
-        self.deadline = self.woke_at + 30
+        if self.direction:
+            self.direction.follow(self.opened_at_ns / 1e9, getattr(msg, 'doa', 0), getattr(msg, 'doa_mode', 0))
+        self.woke_at, self.reply_state, self.reply_end_ns = time.monotonic(), 0, 0
+        self.deadline = self.woke_at + WINDOW_SECONDS
 
     def on_reply(self, msg):
         """只跟踪本次唤醒的原厂应答，迟到的开始消息不能推翻终态。"""
@@ -206,23 +229,33 @@ class CutoffVoiceInput:
         stamp = stamp_ns(msg)
         if (not stamp or stamp >= self.opened_at_ns) and self.reply_state < 2 and msg.state in (1, 2, 3, 4):
             self.reply_state = msg.state
+            if msg.state >= 2:
+                now_ns = self.robot.node.get_clock().now().nanoseconds
+                self.reply_end_ns = min(stamp or now_ns, now_ns)
+                # 只在收到终态时换算一次，后续用单调时钟，不让消息排队时间延长接话期。
+                finished = time.monotonic() - (now_ns - self.reply_end_ns) / 1e9
+                self.deadline = max(self.woke_at, finished) + WINDOW_SECONDS
 
     def check_wake_reply(self):
-        """在主循环等原厂说完再收音，消息缺失时按唤醒时间限时放行。"""
-        self.set_mask(self.request.MASK_KWS)
+        """唤醒即开 VAD，等匹配应答结束才接收。已开播却丢失结束事件时回待机。"""
+        self.set_mask(self.request.MASK_VAD)
         elapsed = time.monotonic() - self.woke_at
         if self.reply_state < 2:
-            if elapsed < (WAKE_REPLY_LIMIT if self.reply_state else WAKE_REPLY_WAIT):
+            if elapsed < (WINDOW_SECONDS if self.reply_state else WAKE_REPLY_WAIT):
                 return
             logger.warning('VOICE_WAKE_REPLY_TIMEOUT state=%d wait=%.3fs', self.reply_state, elapsed)
+            if self.reply_state:
+                self.wait_for_listening(self.generation)
+                self.emit('timeout')
+                return
         else:
             logger.info('VOICE_WAKE_REPLY state=%d wait=%.3fs', self.reply_state, elapsed)
         self.phase, self.wake = 'muted', None
         self.emit('native_listening')
-        self.listen(self.generation)
+        self.listen(self.generation, reset_deadline=False, opened_at_ns=self.reply_end_ns)
 
     def finish_utterance(self):
-        """合并期满只提交一次，接话期限从最后一个尾帧起算。"""
+        """合并期满只提交一次，保留尾帧时间用于长任务完成时判断是否还要提问。"""
         audio, self.buffer, self.merge_until = self.buffer, None, None
         if len(audio) >= 6400:
             self.spoken_at = self.last_packet_at
@@ -254,6 +287,12 @@ class CutoffVoiceInput:
                 return
             if self.buffer is None or self.merge_until is None:
                 self.buffer, self.started_at, self.segments = bytearray(), now, 0
+            if self.direction:
+                # 复用原厂首帧携带的预录时长，不跨过本轮播报结束，也不另存音频。
+                start = stamp or self.robot.node.get_clock().now().nanoseconds
+                self.segment_start = max(self.opened_at_ns / 1e9, start / 1e9 - len(pcm) / 32000)
+                self.segment_offset = len(self.buffer)
+                self.previous_end = self.last_packet_at if self.segments else None
             self.event_id, self.last_packet_at = msg.event_id, now
             self.merge_until = None
             self.segments += 1
@@ -266,7 +305,17 @@ class CutoffVoiceInput:
         self.buffer.extend(pcm)
         self.last_packet_at = now
         if state == 3:
-            self.merge_until = min(now + MERGE_SECONDS, self.deadline)
+            if self.direction:
+                end = stamp or self.robot.node.get_clock().now().nanoseconds
+                if not self.direction.accept(self.segment_start, end / 1e9):
+                    # 只丢掉偏离方向的这一段，前一段仍按原先的合并期限提交。
+                    if self.previous_end is None:
+                        self.buffer = None
+                        return
+                    del self.buffer[self.segment_offset:]
+                    self.segments -= 1
+                    self.last_packet_at = self.previous_end
+            self.merge_until = min(self.last_packet_at + MERGE_SECONDS, self.deadline)
 
     def check_health(self):
         """由主线程处理唤醒、断帧和静默超时，并定期确认原厂接口仍在线。"""
@@ -304,6 +353,8 @@ class CutoffVoiceInput:
             for subscription in self.subscriptions:
                 self.robot.node.destroy_subscription(subscription)
             self.subscriptions.clear()
+            if self.direction:
+                self.direction.close()
         finally:
             if self.client is not None:
                 try:

@@ -28,7 +28,7 @@ def value_error_detail(error):
     return f'{location} {detail[:320]}'
 
 
-def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
+def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh', directional=False):
     """从 start 进入语音会话，管理设备预检、收音、确认、任务交接和退出恢复。"""
     from botbuddy.integrations.primebot.device import detect_device
     from botbuddy.integrations.primebot.voice_cutoff import CutoffVoiceInput, cutoff_types
@@ -72,9 +72,7 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
             network_notice = text == NETWORK_ERROR_PROMPT
             if network_notice and last_network_notice is not None and time.monotonic() - last_network_notice < 60:
                 logger.info('NETWORK_NOTICE suppressed')
-                if on_finished is not None:
-                    on_finished()
-                return
+                return False
             logger.info('TTS %s', text)
             with measure('播报总耗时'):
                 for offset in range(0, len(text), 90):
@@ -92,8 +90,9 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
                             raise
             if network_notice:
                 last_network_notice = time.monotonic()
+            return True
 
-        microphone = CutoffVoiceInput(context.runtime, robot)
+        microphone = CutoffVoiceInput(context.runtime, robot, directional=directional)
         bridge = None if sdk_bridge == 'off' else SdkBridge(
             robot.node, sdk_bridge,
             available=lambda: microphone.phase in ('listening', 'waiting')
@@ -102,12 +101,14 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
         pending_plan = None
 
         def ask(text, generation):
-            """播完本轮问题后，在原会话剩余时间内接收回答。"""
-            speak(text, on_finished=lambda: microphone.listen(generation))
+            """最后一段播完后给用户完整的 30 秒接话时间。"""
+            if microphone.current(generation) and not speak(text, on_finished=lambda: microphone.listen(generation)):
+                microphone.listen(generation, reset_deadline=False)
 
         def announce(text):
-            """把技能的真实反馈转为当前交互语言后播报。"""
-            speak(localize(text, llm_config))
+            """技能反馈播完刷新计时，任务完成前仍然丢弃录音。"""
+            if microphone.current(generation) and speak(localize(text, llm_config)):
+                microphone.playback_finished(generation)
 
         def recover_prompt(text, generation):
             """尝试播报错误提示，网络故障改用随包音频，无法播报时退回等待唤醒。"""
@@ -232,6 +233,8 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
                         proposal = plan_audio(audio, registry, llm_config, history, skill_context, context=context,
                                               confirming=pending_plan is not None)
                     check_cancel()
+                    if not microphone.current(generation):
+                        continue
                     control = proposal.control
                     if control == '无有效语音':
                         logger.info('VOICE_NO_SPEECH')
@@ -282,6 +285,8 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
                         executed = True
                         history.clear()
                         check_cancel()
+                        if not microphone.current(generation):
+                            break
                         if any(result.get('error_code') == 'network_unavailable' for result in results.values()):
                             raise ProviderNetworkError('技能网络连接失败')
                         if interaction:
@@ -289,7 +294,7 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh'):
                             break
                         with measure('Agent结果回传'):
                             proposal = continue_plan(proposal, results, registry)
-                    if pending_plan is not None:
+                    if pending_plan is not None or not microphone.current(generation):
                         continue
                     if executed:
                         # 任务结束且资源核验通过后，以一条新提问交还宿主监听。

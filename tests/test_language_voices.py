@@ -31,7 +31,7 @@ class LanguageVoiceTests(unittest.TestCase):
     def test_onboard_language_then_voice_before_skills(self):
         """选择粤语后只列兼容方言的音色，沿用已有的百炼连接。"""
         ui = Mock()
-        ui.confirm.side_effect = [False, True]
+        ui.confirm.side_effect = [False, True, False]
         ui.choose.side_effect = [list(LANGUAGES).index('yue'), 1]
         with patch('botbuddy.cli.onboarding.configure_robot'), patch('urllib.request.build_opener') as cloud:
             onboard(ui)

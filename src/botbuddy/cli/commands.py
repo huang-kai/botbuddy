@@ -21,7 +21,7 @@ def dispatch_command(argv=None):
         epilog='日常使用：botbuddy start；首次配置：botbuddy onboard；查看子命令参数：<命令> --help')
     parser.add_argument('--version', action='version', version='BotBuddy ' + __version__)
     commands = parser.add_subparsers(dest='command', metavar='命令')
-    setup = commands.add_parser('onboard', help='配置机器人连接、模型服务、交互语言与音色、随包技能')
+    setup = commands.add_parser('onboard', help='配置机器人连接、模型服务、交互语言与音色、定向收音、随包技能')
     setup.add_argument('--lang', choices=LANGUAGES, help='指定输入和回复语言后选择播报音色，默认普通话')
     update = commands.add_parser('update', help='检查并升级官方框架及已安装技能，保留配置和登录数据')
     update_mode = update.add_mutually_exclusive_group()
@@ -76,6 +76,8 @@ def dispatch_command(argv=None):
         voice = load_app_config()['voice']
         if not isinstance(voice, dict):
             raise SetupError('voice 须为键值对象。')
+        if args.command == 'start' and not isinstance(voice.get('directional_listening', False), bool):
+            raise SetupError('voice.directional_listening 须为 true 或 false。')
         dialect = getattr(args, 'lang', None) or voice.get('dialect', 'zh')
         if not isinstance(dialect, str) or dialect not in LANGUAGES:
             raise SetupError('不支持的 voice.dialect，可选 ' + '、'.join(LANGUAGES))
@@ -107,7 +109,8 @@ def dispatch_command(argv=None):
         from botbuddy.voice.session import serve
         logger.info('T1/Q1 门控，WAV 直传，首选输入及固定回复语言为%s。将覆盖全局规则，退出时请求全链路和空规则。', LANGUAGES[dialect][0])
         try:
-            serve(registry, context, sdk_bridge=args.sdk_bridge, dialect=dialect)
+            serve(registry, context, sdk_bridge=args.sdk_bridge, dialect=dialect,
+                  directional=voice.get('directional_listening', False))
         finally:
             registry.close()
         return

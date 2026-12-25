@@ -56,7 +56,30 @@ class CliTests(unittest.TestCase):
         with patch('botbuddy.cli.commands.Registry', return_value=Mock(skills={})),\
                 patch('botbuddy.voice.session.serve') as serve, contextlib.redirect_stdout(io.StringIO()):
             run(['start', '--sdk-bridge', 'off'])
-        self.assertEqual(serve.call_args.kwargs, {'sdk_bridge': 'off', 'dialect': 'zh'})
+        self.assertEqual(serve.call_args.kwargs, {'sdk_bridge': 'off', 'dialect': 'zh', 'directional': False})
+
+    def test_directional_listening_defaults_off_and_can_be_changed_without_models(self):
+        """向导可单独开关定向收音，启动时拒绝含糊的字符串值。"""
+        from botbuddy.config.storage import SetupError, config_path, read_config, write_config
+        ui = Mock()
+        ui.confirm.side_effect = [False, False, True, False, False, False]
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \
+                patch('botbuddy.cli.wizard.Wizard', return_value=ui), \
+                patch('botbuddy.cli.onboarding.bundled_skills', return_value={}), \
+                patch('botbuddy.cli.commands.Registry', return_value=Mock(skills={})), \
+                patch('botbuddy.voice.session.serve') as serve:
+            path = config_path('config.yaml')
+            write_config(path, {'voice': {'dialect': 'yue'}})
+            for enabled in (True, False):
+                run(['onboard'])
+                self.assertIn('定向', ui.confirm.call_args.args[0])
+                self.assertIs(ui.confirm.call_args.kwargs['default'], not enabled)
+                self.assertEqual(read_config(path)['voice'], {'dialect': 'yue', 'directional_listening': enabled})
+                run(['start'])
+                self.assertIs(serve.call_args.kwargs['directional'], enabled)
+            write_config(path, {'voice': {'directional_listening': 'false'}})
+            with self.assertRaisesRegex(SetupError, 'directional_listening'):
+                run(['start'])
 
     def test_onboard_without_language_configures_mandarin_gate(self):
         from botbuddy.config.storage import config_path, read_config
@@ -78,7 +101,7 @@ class CliTests(unittest.TestCase):
     def test_onboard_select_language_without_reentering_key_then_override_once(self):
         from botbuddy.config.storage import config_path, read_config, write_config
         ui = Mock()
-        ui.confirm.side_effect = [False, True]
+        ui.confirm.side_effect = [False, True, False]
         def select(label, choices, default):
             self.assertIn('粤语', choices[default])
             return next(i for i, choice in enumerate(choices) if '保加利亚语' in choice)
@@ -119,7 +142,7 @@ class CliTests(unittest.TestCase):
     def test_onboard_dialect_reuses_credentials_and_keeps_legacy_settings(self):
         from botbuddy.config.storage import config_path, read_config, write_config
         ui = Mock()
-        ui.confirm.return_value = True
+        ui.confirm.side_effect = [True, False]
         ui.ask.side_effect = lambda label, default, **options: default
         ui.choose.return_value = 1
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BOTBUDDY_HOME=root), \

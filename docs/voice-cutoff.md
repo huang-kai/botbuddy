@@ -22,18 +22,17 @@ botbuddy start --lang yue
 
 ```mermaid
 flowchart TD
-    K[等待原厂唤醒词] -->|KwsResult| D[等待对应的原厂唤醒应答]
-    D -->|应答结束或等待超时| V[接收原厂 VAD 分段]
+    K[等待原厂唤醒词 · 3] -->|KwsResult| D[更新方向，等待原厂应答 · 7]
+    D -->|应答结束| V[接收原厂 VAD 分段 · 7]
     V -->|重新唤醒，丢弃旧片段| D
     V -->|静默 30 秒| K
-    V -->|合并相邻分段后提交一次| W[暂停 VAD 并在内存封装 WAV]
+    V -->|筛选方向并合并相邻分段| W[封装 WAV，本地忽略新分段 · 7]
     W --> Q[百炼 Qwen-Omni]
     Q -->|需要技能| P[读取 SKILL.md 和校验参数]
     P -->|通过原有确认流程| S[执行技能]
     S -->|真实结果| Q
     Q -->|对话回复| T[指定方言合成和播放]
-    T -->|播报结束且仍在 30 秒内| V
-    T -->|已超时| K
+    T -->|播报结束，重新计时 30 秒| V
 ```
 
 ## T1 和 Q1 的接口依据
@@ -43,7 +42,7 @@ flowchart TD
 | 接口 | 消息或服务 | 用法 |
 | --- | --- | --- |
 | `/aima/agent/speech/cutoff` | `SetVoiceCutoff` | 全局设置，写入时同时替换 `mask` 和整张 `rules` 表 |
-| `/aima/agent/kws_result` | `KwsResult` | 原厂检测到唤醒词后产生的事件，包含 `event_id` 和 `keyword` |
+| `/aima/agent/kws_result` | `KwsResult` | 用 `event_id` 和 `keyword` 识别新唤醒，开启测向后还检查 `doa` 和 `doa_mode` |
 | `/aima/agent/tts_result` | `TtsResult` | 通过 `event_id` 和 `state` 判断本次唤醒的应答是否结束 |
 | `/aima/agent/vad_result` | `VadResult` | 每个分段按 `BOS → CONTINUE → EOS` 收集 `pcm`，格式为 16 kHz 单声道小端 PCM16 |
 
@@ -53,20 +52,25 @@ flowchart TD
 
 ### 一句话的起止和超时
 
-1. [门控接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)确认门控服务、唤醒和 VAD 发布端可用后，进入档位 3。唤醒事件要有关键词和新的事件编号。收音时再喊一次唤醒词，立即废弃还没提交的分段，回到档位 3。重复投递同一个唤醒事件不重置计时。
-2. 等同一 `event_id` 的原厂应答结束、中断或失败才开档位 7，避免把“在呢”当成用户的第一句。没有收到应答事件时，从唤醒起等 1.5 秒。只收到开始事件时，从唤醒起最多等 3 秒。两种超时都会记录 `VOICE_WAKE_REPLY_TIMEOUT`，随后开放收音。新窗口会清空对话和待确认的任务。
+固定在 7 的 T1 对照实验里，原厂在应答结束约 30 秒后退出了对话，但下一次唤醒前仍收到了 10 个完整的 VAD 分段。因此 BotBuddy 在待机时显式切到 3。关掉额外测向后也只有原厂在等唤醒词。
+
+1. [门控接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)确认门控服务、唤醒和 VAD 发布端可用后，进入 3。有关键词和新事件编号就切到 7。对话中再次唤醒保持 7，清掉旧片段、旧会话和待确认的任务，并重新判断[唤醒方向](audio-flow.md#定向收音-beta)。重复投递同一唤醒事件不换方向、不重置计时。
+2. 本地等同一 `event_id` 的原厂应答结束、中断或失败。应答期间开始的分段不要，结束后立即接收新的 BOS，包括原厂首帧的预录音。若完全没有收到应答事件，唤醒 1.5 秒后开放收音，沿用唤醒时的截止时间。若已收到开始但一直等不到结束，从唤醒起满 30 秒回到 3，避免长应答误入模型。两种超时都会记录 `VOICE_WAKE_REPLY_TIMEOUT`。
 3. 每段按同一 `event_id` 从 BOS 拼到 EOS，保留首尾帧。EOS 之后等 400 毫秒，期间出现新 BOS 就接着收，分段之间允许换编号。最后一段结束后只提交一次，正常单句因此多等约 0.4 秒。两条独立指令若间隔过短，也可能被合并。整句音频须在 0.2 至 15 秒之间，收集时间上限 18 秒。缺少开头、段内编号错配、PCM 字节数为奇数或帧间隔超过 3 秒时丢弃残句。Best Effort 不能保证所有中间帧都到达。
-4. [语音会话](../src/botbuddy/voice/session.py)在调用模型、执行技能和播放前回到 3。30 秒从唤醒或最近一句有效语音的最后一个 EOS 算起，合并等待、模型处理和播放都计入。噪声不刷新期限。截止前开始的分段仍可在单句时限内说完。超时后清空对话和待确认任务，等下一次唤醒。
+4. [语音会话](../src/botbuddy/voice/session.py)在调用模型、执行普通技能和播放时保持 7，在本地忽略语音分段。原厂应答或宿主最后一段播报结束后，重新给用户 30 秒接话。噪声和被过滤的插话不续时。截止前开始的分段可在单句时限内说完。超时后回到 3，清除方向、对话和待确认任务。独占应用另按[交接规则](skill-protocol.md)处理。
 
 ### 怎么判断一句话停在哪一步
 
 | 日志 | 看什么 |
 | --- | --- |
-| `VOICE_WAKE_REPLY state=2`，随后 `VOICE_CUTOFF mask=7` | 本次应答正常结束，开始收音。状态 3 表示中断，4 表示失败 |
+| `VOICE_CUTOFF mask=7`，随后 `VOICE_WAKE_REPLY state=2` | 应答结束，开始接收新分段。状态 3 表示中断，4 表示失败。对话内再唤醒不会重复写 7 |
+| `VOICE_DIRECTION ready` | 测向进程已收到第一帧。若出现 `unavailable`，检查音频板的阵列源与依赖 |
+| `VOICE_DIRECTION wake_deg=235 mode=1 locked=True` | 示例角度为 235°，本次唤醒取得稳定参照。`locked=False` 时本轮按普通方式收音，旧参照已丢弃 |
+| `VOICE_DIRECTION ignored similarity=...` | 当前分段与唤醒方向明显不同，已丢弃。数值是时差向量相似度，不是角度 |
 | `VOICE_WAKE_REPLY_TIMEOUT` | 状态 0 表示没有匹配的播报事件，1 表示收到了开始但没收到结束 |
 | `VOICE_UTTERANCE segments=2 audio_ms=1800` | 两段合为一句，共 1.8 秒音频。这里只记录段数和时长 |
 | `TURN_ERROR ValueError` | 后面是抛错函数、行号和经过脱敏、截长的错误原因 |
-| `VOICE_WAITING_FOR_NATIVE_LISTENING` | 正在等唤醒。仅看到 `mask=3` 也可能是正在处理或播报 |
+| `VOICE_WAITING_FOR_NATIVE_LISTENING` | 正在等唤醒。独占应用交接期间也会写入 `mask=3` |
 | `VOICE_CUTOFF mask=63` | 退出时恢复全开的请求成功 |
 
 门控失败时停止收音并报告错误。首次设置被明确拒绝时，原厂保持原状态，BotBuddy 不再写入。已接管或写入结果未知时，清理逻辑尝试恢复 63。强杀、掉电或服务离线会让清理失效。确认没有其他程序在用门控且原先就是默认规则后，可在本机 SDK 目录运行 `python3 examples/python/voice_cutoff.py`，选择 `MASK_ALL`（上述版本为选项 7），核实成功返回并实测原厂唤醒和回答。原有自定义规则应由持有规则的应用恢复。
@@ -122,7 +126,7 @@ flowchart TD
 从 BotBuddy 仓库根目录可运行下列测试。设置了依赖的系统 Python 即可运行，测试替代 ROS 设备和百炼 HTTP 响应，不向真实设备发送指令。
 
 ```bash
-PYTHONPATH=src:tests python3 -m unittest test_voice_cutoff test_omni test_tts test_cli.CliTests test_t1
+PYTHONPATH=src:tests python3 -m unittest test_voice_cutoff test_voice_direction test_omni test_tts test_cli.CliTests test_t1
 bash scripts/test.sh
 ```
 
@@ -137,6 +141,8 @@ bash scripts/test.sh
 - 相邻七套 Skill 测试共运行 967 项，965 项通过。点歌台的两个 SDK 子用例引用了旧目录 `sdk_t1-v1.0.0.0` 和 `primebot-q1-sdk`，按环境跳过。相邻仓库原有测试通过不代表独占游戏已支持门控。
 
 多语言改版后再次运行完整脚本，BotBuddy 552 项通过，相邻 Skill 仍为 965 项通过、2 项跳过。另行检查了纯平台包内的 19 个语言选项，并用合成 WAV 连接北京地域百炼，见[三语实测](voice-eval.md)。没有连接机器人。机载门控与独立媒体播放能否共存、唤醒响应、发音效果和待机功耗均待实测。
+
+2026-12-25 更新门控与定向收音后，BotBuddy 的 591 项离线测试通过。另在 T1 运控板上用内存生成六路模拟麦克风信号，加入两路回采干扰。测试覆盖 12 个唤醒角度和 15、5、0 dB 三档信噪比。相对唤醒方向偏 0°、15° 的 72 段都通过，偏 90°、180° 的 72 段都被过滤。这组试验采用理想阵列和合成信号，没有开启真机麦克风。实际房间反射、麦序、回声、机器人转向和功耗仍需现场验证。
 
 ## 真机验收
 
@@ -158,6 +164,8 @@ ros2 topic info -v /aima/agent/vad_result
 | 唤醒后先保持安静 | 原厂应答本身不产生 `VOICE_UTTERANCE` |
 | 问句中短暂停顿 | 若原厂送出相隔不足 400 毫秒的多段，日志应有一次 `VOICE_UTTERANCE`，段数与输入相符 |
 | 收音中再说唤醒词 | 废弃未提交的声音，只接收新应答之后的问题 |
+| 开启定向，看到 `ready` 后甲唤醒，乙从另一侧插话，再由乙在 30 秒内唤醒 | 两次分别检查 `wake_deg` 和 `locked`，方向稳定时先过滤乙的插话，重新唤醒后过滤甲的插话。关闭开关重启后，两侧均可接话 |
+| 机器人播完较长的回答，等 25 秒再问 | 仍可直接接话。期间门控保持 7，无须再唤醒 |
 | 同一会话分别用普通话和粤语追问 | 保持启动时指定的输出方言，人工核对语义和发音 |
 | 播报期间出现回声 | 不把播放内容当下一句 |
 | 安静超过 30 秒，再说业务句 | 回到等待唤醒，不发送音频。再次说唤醒词后恢复 |
