@@ -5,6 +5,7 @@ import threading
 import time
 from collections import deque
 
+from botbuddy.voice.audio_format import pcm_levels
 from .robot_audio import AudioError, AudioRequestRejected, check_cancel
 
 logger = logging.getLogger(__name__)
@@ -13,8 +14,18 @@ KWS = '/aima/agent/kws_result'
 TTS = '/aima/agent/tts_result'
 VAD = '/aima/agent/vad_result'
 MERGE_SECONDS = .4
+MIN_AUDIO_BYTES = 6400  # 16 kHz 单声道 PCM16 的 200 毫秒。
 WAKE_REPLY_WAIT = 1.5
 WINDOW_SECONDS = 30
+
+
+def drop_reason(audio):
+    """整句不足 200 毫秒或所有采样都为零时才丢弃，音量统计不参与判定。"""
+    if len(audio) < MIN_AUDIO_BYTES:
+        return 'too_short'
+    if not any(audio):
+        return 'silence'
+    return None
 
 
 def cutoff_types():
@@ -60,6 +71,7 @@ class CutoffVoiceInput:
         self.events = queue.Queue(maxsize=16)
         self.closed = threading.Event()
         self.generation = 0
+        self.playback_generation = None
         self.error = self.buffer = None
         self.subscriptions = []
         self.vad_subscription = None
@@ -230,7 +242,9 @@ class CutoffVoiceInput:
         """新唤醒撤销半句和待合并音频，防止把唤醒词本身作为用户指令。"""
         if self.closed.is_set() or self.error or self.phase == 'exclusive':
             return
-        if self.phase == 'muted' and (not self.deadline or self.vad_subscription is None):
+        # 待机时 SDK 也能发起宿主播报。此时还没有 VAD 订阅，仍允许新唤醒接管。
+        if self.phase == 'muted' and self.playback_generation is None and (
+                not self.deadline or self.vad_subscription is None):
             return
         stamp = stamp_ns(msg)
         if (not msg.keyword.strip() or not msg.event_id or msg.event_id in self.recent_wakes
@@ -281,13 +295,19 @@ class CutoffVoiceInput:
         self.listen(self.generation, reset_deadline=False, opened_at_ns=self.reply_end_ns)
 
     def finish_utterance(self):
-        """合并期满只提交一次，保留尾帧时间用于长任务完成时判断是否还要提问。"""
+        """合并后再判整句，只有通过的录音才从原尾帧开始续时。"""
         audio, self.buffer, self.merge_until = self.buffer, None, None
-        if len(audio) >= 6400:
-            self.spoken_at = self.last_packet_at
-            self.phase = 'muted'
-            logger.info('VOICE_UTTERANCE segments=%d audio_ms=%d', self.segments, len(audio) // 32)
-            self.emit('utterance', bytes(audio))
+        reason = drop_reason(audio)
+        if reason:
+            logger.info('VOICE_VAD_DROP reason=%s audio_ms=%d', reason, len(audio) // 32)
+            return
+        self.spoken_at = self.last_packet_at
+        self.deadline = self.last_packet_at + WINDOW_SECONDS
+        self.phase = 'muted'
+        logger.info('VOICE_UTTERANCE segments=%d audio_ms=%d rms_mode=observe rms=%.1f '
+                    'max_frame_rms=%.1f frames_ge_200=%d/%d',
+                    self.segments, len(audio) // 32, *pcm_levels(audio))
+        self.emit('utterance', bytes(audio))
 
     def on_audio(self, msg):
         """逐段校验事件编号，短暂停顿后的新首帧接在上一段末尾，整句共用长度限制。"""
@@ -309,8 +329,10 @@ class CutoffVoiceInput:
             return
         if state == 1:
             if now >= self.deadline:
-                self.buffer = None
-                return
+                # 合并等待可能跨过截止点，只有窗口内已收齐的有效语音能带上后半句。
+                if self.buffer is None or self.merge_until is None or drop_reason(self.buffer):
+                    self.buffer = None
+                    return
             if self.buffer is None or self.merge_until is None:
                 self.buffer, self.started_at, self.segments = bytearray(), now, 0
             if self.direction:
@@ -341,9 +363,6 @@ class CutoffVoiceInput:
                     del self.buffer[self.segment_offset:]
                     self.segments -= 1
                     self.last_packet_at = self.previous_end
-            # 一段话可跨过原来的截止时间。等尾帧通过完整性和方向检查后再续时。
-            if self.buffer:
-                self.deadline = self.last_packet_at + WINDOW_SECONDS
             self.merge_until = self.last_packet_at + MERGE_SECONDS
 
     def check_health(self):

@@ -3,6 +3,7 @@ import logging
 import time
 
 from botbuddy.config.storage import SetupError
+from botbuddy.core.engine import CleanupUnconfirmed
 from botbuddy.providers.errors import ProviderNetworkError
 
 logger = logging.getLogger(__name__)
@@ -125,8 +126,8 @@ class SdkBridge:
             finished = (lambda: microphone.listen(generation)) if phase == 'listening' else None
             speak(self.pending, on_finished=finished)
             completed = True
-        except ProviderNetworkError:
-            # 先由 finally 释放请求槽，再交给语音会话播报离线网络提示。
+        except (ProviderNetworkError, CleanupUnconfirmed):
+            # 网络提示和未确认停止都由宿主处理，后者必须阻止下一次播报。
             raise
         except Exception as error:
             logger.error('SDK_TTS_PLAYBACK_FAILED %s', type(error).__name__)

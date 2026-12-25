@@ -11,6 +11,7 @@ from botbuddy.providers.http import planning_connection
 from botbuddy.skills.slots import intent_name, voice_intents
 
 logger = logging.getLogger(__name__)
+HISTORY_MESSAGES = 3 * 2  # 每轮一条用户消息和一条助手回复。
 
 ANSWER_ONLY = '''你是 BotBuddy 机器人助手。直接回答用户的普通问题，没听清就简短追问。
 当前没有可用的对应技能。需要实时数据或设备操作时，说明具体限制，能回答的部分照常回答。
@@ -100,7 +101,7 @@ class AgentState:
     corrected_promise: bool = False
     tool_ids: set = field(default_factory=set)
     intents: dict = field(default_factory=dict)
-    followup: bool = False
+    after_question: bool = False
 
 
 class Proposal(dict):
@@ -214,7 +215,8 @@ def _submit_tasks(state, registry, call_id, tasks, *, direct=False, comment=Fals
     state.tasks += len(tasks)
     state.attempted.update(fingerprints)
     result.single_intent = direct
-    result.require_confirmation = comment or (state.followup and bool(guarded))
+    # 即使旧窗口的追问已过期，模型误提的槽位操作也必须重新确认。
+    result.require_confirmation = comment or (state.after_question and bool(guarded))
     return result
 
 
@@ -360,7 +362,8 @@ CONTROL_EXAMPLES = {
 
 
 @planning_connection()
-def plan_audio(pcm, registry, config, history=None, skill_context=None, context=None, *, confirming=False):
+def plan_audio(pcm, registry, config, history=None, skill_context=None, context=None, *,
+               confirming=False, allow_followup=True):
     """将本次 PCM 封装为 WAV。待确认时先隔离判断，只有新请求才能重新规划。"""
     from botbuddy.providers.qianwen.llm import audio_message
     confirm, cancel, leave = CONTROL_EXAMPLES.get(config.get('language'), ('确认', '取消', '退出助手'))
@@ -376,6 +379,7 @@ def plan_audio(pcm, registry, config, history=None, skill_context=None, context=
         choice = advance(state, registry, commands + ('确认', '取消', '新请求'))
         if choice.control != '新请求':
             return choice
+        allow_followup = False
     prompt = f"""直接听本轮录音，优先按{config['dialect']}理解，允许不同语言、方言和外语专名混说。
 全部口头回复必须使用自然的{config['dialect']}口语。"""
     if registry.skills:
@@ -391,14 +395,22 @@ execute_tasks 的 args 只能填所选动作 parameters 中的字段。required 
 注意否定和自我纠正。禁止做某事时口头回应，不执行该动作或反向动作。没听清只澄清，不执行任务。
 只有静音或纯噪声才用 voice_control 的“无有效语音”。明确要求退出助手（如“{leave}”）时用“退出助手”。
 会话控制必须直接调用 voice_control 工具，不能输出 JSON、转述原话或用口头回复替代。"""
-    return _plan(prompt, audio, registry, config, history, skill_context, context, commands)
+    return _plan(prompt, audio, registry, config, history, skill_context, context, commands,
+                 allow_followup=allow_followup)
 
 
-def _plan(prompt, user, registry, config, history, skill_context, context, voice_commands=()):
+def _plan(prompt, user, registry, config, history, skill_context, context, voice_commands=(), *, allow_followup=True):
     """组装本轮目录和最近对话，只向普通话语音提供已注册的意图工具。"""
     intents = voice_intents(registry) if voice_commands and config.get('language') == 'zh' else {}
-    followup = bool(intents and history and history[-1].get('role') == 'assistant'
-                    and str(history[-1].get('content', '')).rstrip().endswith(('？', '?')))
+    after_question = bool(intents and history and history[-1].get('role') == 'assistant'
+                          and str(history[-1].get('content', '')).rstrip().endswith(('？', '?')))
+    if voice_commands and history:
+        prompt += """
+先前的助手回复可以用于接续问答。用户语音占位不包含原话，旧回复不代表当前设备状态或操作授权。"""
+        if registry.skills and not allow_followup:
+            prompt += """
+当前没有待补充的操作。技能调用必须依据本轮完整指令，不能沿用旧动作或目标。
+涉及设备操作时，只说地点或确认不足以执行，请用户重新说出完整指令。普通问答可以继续追问。"""
     if intents:
         prompt += """
 普通话首轮按以下顺序选择一种响应。调用工具时只发出一次工具调用，content 必须留空，
@@ -410,7 +422,7 @@ def _plan(prompt, user, registry, config, history, skill_context, context, voice
 read_skill_file、真实清单核对、确认和执行。本轮无需再读文件，不要代替宿主确认。
 3. 涉及多项任务、先后顺序、条件或其他技能时禁用 intent__。按通常流程逐个读取所需技能。
 所有相关技能读完并且资料齐全后，才可一次 execute_tasks 提交完整任务和依赖，不能只做第一步。"""
-        if followup:
+        if allow_followup and after_question:
             prompt += """
 当前是追问后的回答。仅限紧邻的上一句助手明确询问某个操作缺少的目标，
 且用户本次只补充该目标时，合并成完整请求，直接调对应意图，不能重复询问已明确的动作。
@@ -422,11 +434,11 @@ read_skill_file、真实清单核对、确认和执行。本轮无需再读文�
         prompt = ANSWER_ONLY + '\n' + prompt
     messages = [{'role': 'system', 'content': prompt}]
     if history:
-        messages.extend(history[-6:])
+        messages.extend(history[-HISTORY_MESSAGES:])
     messages.append(user)
     return advance(AgentState(messages, config, context or Context(),
                               skill_context if skill_context is not None else {},
-                              intents=intents, followup=followup), registry, voice_commands)
+                              intents=intents, after_question=after_question), registry, voice_commands)
 
 
 def continue_plan(proposal, results, registry):

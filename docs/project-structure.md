@@ -11,10 +11,11 @@
 | 本机运行条件 | [device.py](../src/botbuddy/integrations/primebot/device.py)、[native_sdk.py](../src/botbuddy/integrations/primebot/native_sdk.py)、[robot_audio.py](../src/botbuddy/integrations/primebot/robot_audio.py) | 机型与板号、机载消息包来源、音频锁、播放和停止服务 |
 | 唤醒与接话 | [voice_cutoff.py](../src/botbuddy/integrations/primebot/voice_cutoff.py) | `CutoffVoiceInput` 管门控、VAD 订阅、分段、接话期限和旧事件失效 |
 | 定向收音 | [direction_process.py](../src/botbuddy/integrations/primebot/direction_process.py)、[voice_direction.py](../src/botbuddy/integrations/primebot/voice_direction.py) | 前者在本机计算通道时差，后者按最新唤醒筛选分段，默认关闭 |
-| 录音交给模型 | [audio_format.py](../src/botbuddy/voice/audio_format.py)、[llm.py](../src/botbuddy/providers/qianwen/llm.py)、[planner.py](../src/botbuddy/core/planner.py) | `wav_16k` 给 PCM 加文件头，`audio_message` 组装请求，`plan_audio` 处理控制、问答与任务 |
+| 录音交给模型 | [audio_format.py](../src/botbuddy/voice/audio_format.py)、[llm.py](../src/botbuddy/providers/qianwen/llm.py)、[planner.py](../src/botbuddy/core/planner.py) | `pcm_levels` 计算整句和分帧 RMS，`wav_16k` 给 PCM 加文件头，`audio_message` 组装请求，`plan_audio` 处理控制、问答与任务 |
 | 校验和执行 | [slots.py](../src/botbuddy/skills/slots.py)、[grounding.py](../src/botbuddy/core/grounding.py)、[engine.py](../src/botbuddy/core/engine.py) | 约束只作用于已声明的动作。确认、预检和执行由宿主统一处理 |
-| 生成回复语音 | [protocols.py](../src/botbuddy/providers/qianwen/protocols.py)、[tts.py](../src/botbuddy/providers/qianwen/tts.py)、[speech_cache.py](../src/botbuddy/voice/speech_cache.py) | 指定 16 kHz、校验返回音频、按文案和配置复用缓存或读取随包提示音 |
-| 在本机播报 | [audio.py](../src/botbuddy/voice/audio.py)、[native_media.py](../src/botbuddy/integrations/primebot/native_media.py) | `AudioOutput` 串行播放并复用节点，`NativeMedia` 提交文件路径，核对本次播放的开始和结束 |
+| 生成回复语音 | [phrasing.py](../src/botbuddy/voice/phrasing.py)、[protocols.py](../src/botbuddy/providers/qianwen/protocols.py)、[tts.py](../src/botbuddy/providers/qianwen/tts.py)、[speech_cache.py](../src/botbuddy/voice/speech_cache.py) | 按自然停顿切分，逐段查缓存或合成 16 kHz 音频，校验返回音频，另可读取随包提示音 |
+| 调度长回复 | [playback.py](../src/botbuddy/voice/playback.py) | `SpeechPlayback` 检查会话编号，本段开播后预合成下一段，打断后丢弃剩余音频 |
+| 在本机播报 | [audio.py](../src/botbuddy/voice/audio.py)、[native_media.py](../src/botbuddy/integrations/primebot/native_media.py) | `AudioOutput` 串行播放并复用节点，`NativeMedia` 核对本段开播、结束和停止反馈，只停止自己的 `trace_id` |
 | 其他程序请求播报 | [sdk_bridge.py](../src/botbuddy/integrations/primebot/sdk_bridge.py) | `PlayTts` 接收文字，服务回调先答复是否受理，主循环再走同一条合成和播放路径 |
 
 ## 技能是怎样接进来的

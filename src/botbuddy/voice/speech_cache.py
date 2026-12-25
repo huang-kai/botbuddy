@@ -9,6 +9,7 @@ import tempfile
 from botbuddy.voice.audio_format import MAX_BYTES, validate_wav
 from botbuddy.voice.prompts import PROMPTS
 from botbuddy.providers import synthesize_wav
+from botbuddy.providers.errors import TtsError
 from botbuddy.core.timing import measure
 from botbuddy.config.storage import application_directory, load_app_config
 
@@ -58,7 +59,11 @@ class SpeechCache:
         self.synthesize, self.identity, self.limit = synthesize, identity or IDENTITY, limit
 
     def prepare(self, text):
-        """优先返回离线提示或已校验的缓存，缺失时合成并原子写入，淘汰最久未用的音频。"""
+        """供首段和独立调用直接取得原厂播放器需要的路径。"""
+        return self.store(*self.fetch(text))
+
+    def fetch(self, text):
+        """只读缓存或合成并校验 WAV。预合成结果留在内存，不能提前淘汰正在播的文件。"""
         if not isinstance(text, str) or not text.strip() or len(text) > 100:
             raise ValueError('提示语须为 1 至 100 字')
         if text == NETWORK_ERROR_PROMPT:
@@ -66,7 +71,7 @@ class SpeechCache:
             path = application_directory() / 'resource/voice/network-error.wav'
             validate_wav(path.read_bytes())
             logger.info('TTS_CACHE bundled_network_prompt')
-            return path
+            return path, None
         key = hashlib.sha256((self.identity + '\0' + text).encode()).hexdigest()
         path = self.directory / (key + '.wav')
         with measure('TTS缓存准备'):
@@ -75,25 +80,32 @@ class SpeechCache:
                     if path.stat().st_size > MAX_BYTES:
                         raise ValueError('缓存文件过大')
                     validate_wav(path.read_bytes())
-                except Exception:
-                    # 无效音频只影响这一条缓存，不能播放损坏文件。
-                    path.unlink(missing_ok=True)
+                except (OSError, ValueError, TtsError):
+                    # 由主线程用新文件原子替换损坏的条目。
+                    pass
                 else:
-                    path.touch()
                     logger.info('TTS_CACHE hit')
-                    return path
+                    return path, None
             logger.info('TTS_CACHE miss')
             data = self.synthesize(text)
             validate_wav(data)
-            fd, name = tempfile.mkstemp(dir=self.directory, suffix='.tmp')
-            try:
-                with os.fdopen(fd, 'wb') as output:
-                    output.write(data)
-                os.replace(name, path)
-            finally:
-                Path(name).unlink(missing_ok=True)
-            entries = sorted(self.directory.glob('*.wav'), key=lambda p: p.stat().st_mtime)
-            for old in entries[:max(0, len(entries) - self.limit)]:
-                if old != path:
-                    old.unlink(missing_ok=True)
+            return path, data
+
+    def store(self, path, data):
+        """仅在轮到本段时更新缓存，命中时只刷新使用时间，随包提示音保持只读。"""
+        if data is None:
+            if path.parent == self.directory:
+                path.touch()
             return path
+        fd, name = tempfile.mkstemp(dir=self.directory, suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'wb') as output:
+                output.write(data)
+            os.replace(name, path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        entries = sorted(self.directory.glob('*.wav'), key=lambda p: p.stat().st_mtime)
+        for old in entries[:max(0, len(entries) - self.limit)]:
+            if old != path:
+                old.unlink(missing_ok=True)
+        return path

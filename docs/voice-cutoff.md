@@ -38,15 +38,23 @@ sequenceDiagram
     H->>H: 立即订阅 vad_result
     A-->>H: 同一 event_id 的 TtsResult 应答结束
     A-->>H: VadResult 新首帧、后续帧、尾帧
-    H->>H: 合并分段，调用模型或技能，准备回复
-    H->>P: PlayMediaFile 提交本机 WAV 路径
-    P-->>H: 同一 trace_id 的播放开始和结束
+    H->>H: 合并分段，过短或采样全零则丢弃且不续时
+    H->>H: 通过检查后记录 RMS，调用模型或技能，按自然停顿拆分长回复
+    loop 逐段播放
+        H->>P: PlayMediaFile 提交本机 WAV 路径
+        P-->>H: 当前 trace_id 开始播放
+        opt 还有下一段
+            H->>H: 后台查下一段缓存或请求合成，主线程继续接收唤醒
+        end
+        P-->>H: 当前 trace_id 自然结束
+    end
     H->>H: 恢复接话，重新计时 30 秒
-    Note over A,H: 期间没有新的有效分段
+    Note over A,H: 期间没有新的有效整句
     H->>H: 退订 vad_result，门控仍为 7
+    Note over H: 保留最近三轮回答，丢弃待确认任务
     A-->>H: 下一次 KwsResult
     H->>H: 再次订阅 vad_result，等本次应答结束
-    H->>A: 退出时请求门控 63 和空规则
+    H->>A: 退出时清空历史，请求门控 63 和空规则
 ```
 
 独占应用可能自行修改全局门控。应用交还并通过清理检查时，宿主会重新写入 7。完整的[接话状态图](audio-flow.md#从启动到退出)和[模型与技能分工](architecture.md#模型怎样选择技能)分别说明超时和任务处理。
@@ -72,21 +80,37 @@ sequenceDiagram
 | --- | --- |
 | `/aimdk_5Fmsgs/srv/PlayMediaFile` | 提交运控板上的 16 kHz 单声道 PCM16 WAV 绝对路径 |
 | `/interaction/tts_status` | 按 `trace_id` 核对 BotBuddy 本次播放是否开始、正常结束 |
-| `/aimdk_5Fmsgs/srv/StopTtsTraceId` | 在取消或异常清理时停止本次尚未结束的播放 |
+| `/aimdk_5Fmsgs/srv/StopTtsTraceId` | 唤醒词打断、退出或异常清理时，只停止宿主本段尚未结束的播放 |
 | `/botbuddy/PlayTts` | BotBuddy 默认向其他程序提供的文字播报入口，可用 `--sdk-bridge off` 关闭 |
 
 启动时直接在本次会话的播放节点上检查三个原厂媒体接口。就绪后才写入门控 7、开放已启用的 `PlayTts` 入口并记录 `VOICE_WAITING_FOR_NATIVE_LISTENING startup`。收到 `PlayTts` 的受理结果后，还要看实际播放的开始和结束反馈。排查“能听见在呢，却听不见回答”时，分别核对[两种播报结束信号](audio-flow.md#两种播报结束信号)。
+
+播放中再次说唤醒词，主线程会用新会话编号使旧播报失效。如果原厂还没停，宿主等本段停止确认后再交还扬声器。已预合成的余段不会续播，原厂应答结束后就可以问新问题。普通说话不会触发这个流程。详见[播报中怎样打断](audio-flow.md#播报中怎样打断)。
 
 ### 一句话的起止和超时
 
 在 T1 上固定门控 7 并持续订阅时，原厂退出对话后仍能收到 VAD。为了避免空闲时接收和丢弃这些音频，BotBuddy 在本地管理订阅。
 
-1. [门控接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)确认原厂服务和发布端就绪后设置 7，保留唤醒与应答订阅。收到新唤醒时立即订阅 VAD。再次唤醒会复用已有订阅，清掉旧片段、旧会话和待确认的任务，并更新[唤醒方向](audio-flow.md#定向收音-beta)。重复投递同一事件不会换方向或延长接话时间。
+1. [门控接收器](../src/botbuddy/integrations/primebot/voice_cutoff.py)确认原厂服务和发布端就绪后设置 7，保留唤醒与应答订阅。收到新唤醒时立即订阅 VAD。接话中再次唤醒会复用已有订阅，清掉旧片段和待确认的任务，保留最近三轮回答，并更新[唤醒方向](audio-flow.md#定向收音-beta)。重复投递同一事件不会换方向或延长接话时间。
 2. 本地等同一 `event_id` 的原厂应答结束、中断或失败。应答期间开始的分段不要，结束后立即接收新的 BOS，包括原厂首帧的预录音。若完全没有收到应答事件，唤醒 1.5 秒后开放收音，沿用唤醒时的截止时间。若已收到开始但一直等不到结束，从唤醒起满 30 秒退订 VAD，避免长应答误入模型。两种超时都会记录 `VOICE_WAKE_REPLY_TIMEOUT`。
 3. 每段按同一 `event_id` 从 BOS 拼到 EOS，保留首尾帧。EOS 之后等 400 毫秒，期间出现新 BOS 就接着收，分段之间允许换编号。最后一段结束后只提交一次，正常单句因此多等约 0.4 秒。两条独立指令若间隔过短，也可能被合并。整句音频须在 0.2 至 15 秒之间，收集时间上限 18 秒。缺少开头、段内编号错配、PCM 字节数为奇数或帧间隔超过 3 秒时丢弃残句。Best Effort 不能保证所有中间帧都到达。
-4. [语音会话](../src/botbuddy/voice/session.py)在调用模型、执行普通技能和播放时保持 7，在本地忽略语音分段。原厂应答或宿主最后一段播报结束后，重新给用户 30 秒接话。每个通过校验和方向筛选的分段都从尾帧重新计时。即使本轮模型不播报，也保留这 30 秒。截止前开始的分段可在单句时限内说完。超时后退订 VAD，清除方向、对话和待确认任务。独占应用另按[交接规则](skill-protocol.md)处理。
+4. [语音会话](../src/botbuddy/voice/session.py)在调用模型、执行普通技能和播放时保持 7，在本地忽略语音分段。原厂应答或宿主最后一段播报结束后，重新给用户 30 秒接话。通过方向筛选的分段先合并，整句不足 200 毫秒或所有采样都为零就丢弃，不上传也不刷新计时。其余整句从最后一个尾帧重新计时。即使本轮模型不播报，也保留这 30 秒。截止前开始的分段可在单句时限内说完。超时后退订 VAD，清除方向和待确认任务，保留最近三轮回答。独占应用另按[交接规则](skill-protocol.md)处理。
 
 2026-12-25 在 T1 大脑板用临时程序验证过订阅切换。门控固定为 7，订阅时累计收到 728 帧，运控板对应的 VAD 数据包计数也是 728。两次主动退订期间均收到 0 帧，恢复订阅后又能收音。另一次观察共 124 秒，原厂产生 43 个完整分段，最长空档约 8.6 秒，因此没有自然超时。退订期间原厂 VAD 线程仍在运行。这些数据不能推算整机节电量，也不代表运控板部署后已经验证了休眠再唤醒。
+
+### 怎样看音量观测值
+
+`VOICE_UTTERANCE` 每句记一行统计。以下是一次离线回放的音量字段。
+
+```text
+rms_mode=observe rms=198.0 max_frame_rms=430.1 frames_ge_200=26/70
+```
+
+- `rms` 用整句全部 PCM16 采样计算均方根。前面的预录音和中间的停顿都会影响这个值。
+- `max_frame_rms` 是音量最高的一帧的 RMS。[音量计算](../src/botbuddy/voice/audio_format.py)每 20 毫秒取 320 个采样点，最后不足一帧按实际长度计算。
+- `frames_ge_200=26/70` 表示总计 70 帧，其中 26 帧的 RMS 达到或超过 200。这里只统计帧数，不逐帧输出日志。
+
+**RMS 200 只用于观测。** 上例来自一条降低音量、前面加了 380 毫秒静音的粤语“确认”，整句 RMS 低于 200，仍然原样送入规划。判断全静音会检查每个采样值，即使显示的 RMS 四舍五入为 0.0，也可能有微弱信号。非零背景声仍可能触发请求。待机时没有 VAD 订阅，不计算这组指标。
 
 ### 怎么判断一句话停在哪一步
 
@@ -100,12 +124,16 @@ sequenceDiagram
 | `VOICE_DIRECTION ignored similarity=...` | 当前分段与唤醒方向明显不同，已丢弃。数值是时差向量相似度，不是角度 |
 | `VOICE_WAKE_REPLY_TIMEOUT` | 状态 0 表示没有匹配的播报事件，1 表示收到了开始但没收到结束 |
 | `VOICE_WINDOW_OPEN` | 可以接收新的语音分段，查看剩余的接话时间 |
-| `VOICE_UTTERANCE segments=2 audio_ms=1800` | 两段合为一句，共 1.8 秒音频。这里只记录段数和时长 |
+| `VOICE_VAD_DROP reason=too_short` / `reason=silence` | 合并后不足 200 毫秒或采样全零，保留原接话期限，不发模型 |
+| `VOICE_UTTERANCE segments=2 audio_ms=1800` | 两段合为一句，共 1.8 秒。同行的 RMS 字段用于比较轻声、正常说话和环境声 |
 | `VOICE_PROCESSING`、`PLAN_READY_SECONDS` | 前者表示开始本轮处理，后者是得到候选计划或回复的时间，不含后续执行和播放 |
 | `VOICE_CONFIRMATION_PENDING` | 已播报确认问题，等待新的录音对本批动作授权 |
 | `SKILL_FALLBACK` | 模型指定了不可用的技能，本批不执行，转入[无工具回答](architecture.md#没有合适的技能时机器人怎么回答) |
 | `TTS_CACHE hit`、`TTS_CACHE miss` | 看回复是否需要合成。若缺少声音，继续核对[原厂播放反馈](audio-flow.md#从回复文字到听见回答) |
-| `MEDIA_ACCEPTED`、`MEDIA_FINISHED` | 对照同一个 `trace_id`，分别确认原厂受理和正常播完。未正常结束时查看 `MEDIA_PLAYBACK_ERROR` 和 `MEDIA_FAILURE` |
+| `TTS_PREFETCH part=2/3` | 第一段已收到播放中反馈，后台开始准备第二段。这里只表示开始准备 |
+| `TTS_PREFETCH_WAIT part=2/3 wait=0.000s` | 上一段结束后取第二段几乎没有等待。段间实际停顿还包括写缓存和原厂的 `start_wait` |
+| `VOICE_PLAYBACK_INTERRUPTED part=1/3 reason=kws` | 新唤醒打断本次回答。后续应看到新一轮原厂应答和接话窗口，旧回答不再续播 |
+| `MEDIA_ACCEPTED`、`MEDIA_FINISHED` | 对照同一个 `trace_id`，分别确认原厂受理和正常播完。没有唤醒却提前结束时查看 `MEDIA_PLAYBACK_ERROR` 和 `MEDIA_FAILURE` |
 | `TURN_ERROR ValueError` | 后面是抛错函数、行号和经过脱敏、截长的错误原因 |
 | `VOICE_VAD unsubscribed` | 已退订语音分段，独占交接和退出也会释放订阅 |
 | `VOICE_WAITING_FOR_NATIVE_LISTENING` | 等待下一次唤醒。启动时没有 VAD 订阅，所以无需先退订 |
@@ -143,7 +171,7 @@ sequenceDiagram
 | `ru` | 俄语 | `ru` |
 | `th` | 泰语 | `th` |
 
-[百炼请求代码](../src/botbuddy/providers/qianwen/llm.py)通过 [Chat Completions](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions) 提交 `input_audio`，使用 Base64 WAV。音频在内存中组装，不保存用户录音文件。读取技能和回传结果可能产生多次模型调用，同一轮历史中含有用户音频。跨轮只保留最近三轮的语音占位与文字回复，无法逐字回看用户原话。提示音缓存保存的是合成结果，按模型、音色和方言区分。
+[百炼请求代码](../src/botbuddy/providers/qianwen/llm.py)通过 [Chat Completions](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions) 提交 `input_audio`，使用 Base64 WAV。音频在内存中组装，不保存用户录音文件。读取技能和回传结果可能产生多次模型调用，同一轮历史中含有用户音频。[跨唤醒的对话记忆](audio-flow.md#跨唤醒的对话记忆)只保留最近三轮的语音占位与文字回复，处理失败或程序退出时清空。提示音缓存保存的是合成结果，按模型、音色和方言区分。
 
 ## Skill 兼容范围
 
@@ -164,7 +192,7 @@ sequenceDiagram
 从 BotBuddy 仓库根目录可运行下列测试。设置了依赖的系统 Python 即可运行，测试替代 ROS 设备和百炼 HTTP 响应，不向真实设备发送指令。
 
 ```bash
-PYTHONPATH=src:tests python3 -m unittest test_voice_cutoff test_voice_direction test_omni test_tts test_cli.CliTests test_t1
+PYTHONPATH=src:tests python3 -m unittest test_voice_cutoff test_voice_direction test_omni test_tts test_audio_playback test_voice test_cli.CliTests test_t1
 bash scripts/test.sh
 ```
 
@@ -210,12 +238,18 @@ ros2 topic info -v /interaction/tts_status
 | 唤醒后先保持安静 | 原厂应答本身不产生 `VOICE_UTTERANCE` |
 | 已确认大脑板处于休眠时，在运控板观察唤醒和问答 | 记录板卡状态、`VOICE_WINDOW_OPEN`、`VOICE_UTTERANCE` 和实际听到的回复。若唤醒时大脑板也醒来，单独记录，不能据此证明其一直休眠 |
 | 问句中短暂停顿 | 若原厂送出相隔不足 400 毫秒的多段，日志应有一次 `VOICE_UTTERANCE`，段数与输入相符 |
+| 在同一位置分别用正常音量和较轻的声音问同一道题，再留一段只有环境声的时间 | 若有 `VOICE_UTTERANCE`，对照整句 RMS、最大帧 RMS、达到 200 的帧数和实际回答。没有这一行时先查原厂分段和 `VOICE_VAD_DROP` |
+| 请机器人用约 150 字介绍西湖，听完最后一句立即追问 | 回复超过 100 字时，对照 `TTS_PREFETCH`、上一段的 `MEDIA_FINISHED` 和下一段的 `TTS_PREFETCH_WAIT`。听段间停顿，检查只在最后一段播完后恢复接话 |
+| 再请它讲长故事，在第一段中间喊“元仔元仔”，等“在呢”结束问“八加九等于几” | 旧故事停止，日志有 `VOICE_PLAYBACK_INTERRUPTED`，新问题只回答一次“十七”。旧故事不续播，不出现本轮失败提示 |
+| 播报中只说普通话句子，不喊唤醒词 | 原回答继续播完，期间的普通说话不会单独送给模型 |
 | 收音中再说唤醒词 | 废弃未提交的声音，只接收新应答之后的问题 |
 | 开启定向，看到 `ready` 后甲唤醒，乙从另一侧插话，再由乙在 30 秒内唤醒 | 两次分别检查 `wake_deg` 和 `locked`，方向稳定时先过滤乙的插话，重新唤醒后过滤甲的插话。关闭开关重启后，两侧均可接话 |
 | 机器人播完较长的回答，等 25 秒再问 | 仍可直接接话。期间门控保持 7，无须再唤醒 |
 | 同一会话分别用普通话和粤语追问 | 保持启动时指定的输出方言，人工核对语义和发音 |
 | 播报期间出现回声 | 不把播放内容当下一句 |
 | 连续 30 秒没有 VAD，再说业务句 | 出现 `VOICE_VAD unsubscribed`，不处理业务句。再次唤醒出现 `VOICE_VAD subscribed`，全程未切换档位 |
+| 问“四乘六”，听到“二十四”后重新唤醒，问“再加五呢” | 分别在 30 秒内和确认已退订 VAD 后各测一次，两次都应回答“二十九” |
+| 在模拟设备上请求关灯，等到确认问题，重新唤醒后只说“确认” | 分别在超时前后验证，旧计划都不执行。重新说出完整指令后应重新核对目标并确认 |
 | 请求一个只读技能，再模拟需确认的操作并取消 | 技能按原目录发现，取消后无写入。再次唤醒不能确认上一轮的操作 |
 | 退出并用原厂唤醒词提问 | 检查门控恢复结果、原厂能否独立回答、进程号是否保持不变 |
 

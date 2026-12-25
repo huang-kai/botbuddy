@@ -15,6 +15,8 @@ from botbuddy.core.grounding import confirmation_for
 from botbuddy.providers.errors import ProviderNetworkError, TtsNetworkError
 from botbuddy.voice.speech_cache import NETWORK_ERROR_PROMPT
 
+QUIET_PCM = b'\x01\x00\xff\xff' * 1600  # 200 毫秒微弱非零信号，模拟已分好的语音。
+
 
 class VoiceRegistry(Registry):
     """固定语音契约，不加载真实技能、账号配置或设备接口。"""
@@ -92,7 +94,7 @@ class DialogueTests(unittest.TestCase):
             for state in (1, 3):
                 mic.on_audio(SimpleNamespace(event_id='turn', vad_state=state,
                     header=SimpleNamespace(stamp=SimpleNamespace(sec=0, nanosec=2)),
-                    pcm=b'\0' * 6400))
+                    pcm=QUIET_PCM))
         path = Path(__file__).resolve().parents[1] / 'resource/voice/network-error.wav'
         player.play(path, on_finished=answer)
         self.assertIsNotNone(mic.buffer)
@@ -142,12 +144,15 @@ class DialogueTests(unittest.TestCase):
             if on_finished:
                 on_finished()
         def audio_output(checkpoint):
-            def checked_play(text, on_finished=None):
+            def checked_play(text, on_finished=None, on_started=None):
+                """模拟播放线程的非阻塞检查和本段开始通知。"""
                 checking_playback[0] = True
                 try:
                     checkpoint()
                 finally:
                     checking_playback[0] = False
+                if on_started:
+                    on_started()
                 return play(text, on_finished=on_finished)
             return SimpleNamespace(prepare=lambda host: None, play=checked_play, close=lambda: None,
                                    ensure_idle=ensure_audio_idle or (lambda: None))
@@ -187,12 +192,12 @@ class DialogueTests(unittest.TestCase):
                 for state in (1, 3):
                     self.on_audio(SimpleNamespace(event_id='turn', vad_state=state,
                         header=SimpleNamespace(stamp=SimpleNamespace(sec=0, nanosec=2)),
-                        pcm=b'\0' * 6400))
+                        pcm=QUIET_PCM))
                 if self.buffer is not None:
                     self.finish_utterance()
-        def plan_audio(pcm, registry, config, history, skill_context, context, *, confirming):
+        def plan_audio(pcm, registry, config, history, skill_context, context, *, confirming, allow_followup):
             from botbuddy.core.planner import Proposal, plan_audio as real_plan_audio
-            self.assertEqual(pcm, bytes(12800))
+            self.assertEqual(pcm, QUIET_PCM * 2)
             try:
                 text = next(answers)
             except StopIteration:
@@ -207,7 +212,8 @@ class DialogueTests(unittest.TestCase):
                 guard.side_effect = None
                 guard.return_value = '打开天际线灯'
             if agent_messages is not None:
-                return real_plan_audio(pcm, registry, config, history, skill_context, context, confirming=confirming)
+                return real_plan_audio(pcm, registry, config, history, skill_context, context,
+                                       confirming=confirming, allow_followup=allow_followup)
             return planner(text, registry, config, history)
         def prepare(text):
             if on_prepare:
@@ -231,7 +237,8 @@ class DialogueTests(unittest.TestCase):
                     {'provider': 'qianwen', 'model': 'test-only', 'dialect': '普通话'}, {}),
                 'botbuddy.voice.session.plan_audio': plan_audio,
                 'botbuddy.config.runtime.private_runtime': lambda: Path(directory),
-                'botbuddy.voice.session.SpeechCache': lambda _, config: SimpleNamespace(prepare=prepare),
+                'botbuddy.voice.session.SpeechCache': lambda _, config: SimpleNamespace(
+                    prepare=prepare, fetch=lambda text: (prepare(text), None), store=lambda path, data: path),
             }
             for name, value in patches.items():
                 stack.enter_context(patch(name, value))
@@ -761,6 +768,89 @@ class DialogueTests(unittest.TestCase):
         trace, calls = self.dialogue(['打开天气限灯', '取消', '退出语音助手'], [self.proposal()])
         self.assertFalse(any(k == 'execute' for k, _ in trace))
         self.assertEqual(len(calls), 1)
+
+    def test_speech_uses_full_sentences_and_listens_only_after_the_last_part(self):
+        """短回复整段播，长回复在句末切分，不能在两段之间打开麦克风。"""
+        first = '今天上午可以先去西湖边走走，沿着苏堤慢慢往南走，沿途有不少可以停下来拍照的地方。中午可以去附近吃碗片儿川，下午再去中国茶叶博物馆。'
+        last = '如果你们有老人和孩子同行，傍晚可以坐观光车回到西湖边，一起欣赏日落，或者找一家安静的茶馆休息。'
+        short = first + '傍晚如果还有精力，建议回到湖边看看日落，或者找一家安静的茶馆休息。'
+        trace, _ = self.dialogue(['怎么安排', '换个方案', '退出助手'],
+                                 [{'reply': short, 'tasks': []}, {'reply': first + last, 'tasks': []}])
+        events = [text if event == 'tts' else '接话' for event, text in trace if event in ('tts', 'listen')]
+        self.assertEqual(events[:-1], ['接话', short, '接话', first, last, '接话'])
+        history = [h for event, h in trace if event == 'planning_history'][-1]
+        self.assertEqual(history[-1]['content'], short)
+
+    def test_cancel_and_noise_preserve_answers_but_not_confirmation_or_device(self):
+        """取消和无效语音不占对话轮次，确认问题和任务参数不能回填到历史。"""
+        answer = {'reply': '四乘六等于二十四。', 'tasks': []}
+        trace, _ = self.dialogue(['四乘六', '打开天气限灯', '取消', '', '再加五', '退出助手'],
+                                 [answer, self.proposal(), {'reply': '二十九。', 'tasks': []}])
+        histories = [h for event, h in trace if event == 'planning_history']
+        self.assertEqual(histories[-1], [{'role': 'user', 'content': '（上一轮语音）'},
+                                        {'role': 'assistant', 'content': answer['reply']}])
+        self.assertFalse(any(event == 'execute' for event, _ in trace))
+
+    def test_skill_turn_only_remembers_spoken_result_and_clears_on_failure(self):
+        """用真实执行器核对任务成功、需要补充信息和执行失败时的记忆。"""
+        reply = {'reply': '四乘六等于二十四。', 'tasks': []}
+        for status, message, expected in (
+                ('success', '天际线灯已打开。', [reply['reply'], '天际线灯已打开。']),
+                ('clarification_required', '需要补充信息。', [reply['reply']]),
+                ('auth_required', '登录已过期。', []),
+                ('failed', '设备未响应。', [])):
+            with self.subTest(status=status):
+                trace, _ = self.dialogue(['四乘六', '打开天际线灯', '刚才说了什么', '退出助手'],
+                                         [reply, self.proposal(), reply],
+                                         result={'status': status, 'message': message, 'private': '仅供技能内部使用'})
+                history = [h for event, h in trace if event == 'planning_history'][-1]
+                self.assertEqual([item['content'] for item in history[1::2]], expected)
+                self.assertNotIn('仅供技能内部使用', str(history))
+
+    def test_multiple_successful_tasks_count_as_one_spoken_turn(self):
+        """同一句发起两项任务，保留两条播出的结果，合计只占一轮。"""
+        plan = self.proposal()
+        second = copy.deepcopy(plan['tasks'][0])
+        second.update(id='other', after=['light'])
+        second['args']['device'] = '壁灯'
+        plan['tasks'].append(second)
+        def execute_pair(plan, registry, context, announce, **kwargs):
+            """模拟执行器按顺序播报每项结果，附上不应传给模型的内部数据。"""
+            results = {}
+            for task in plan['tasks']:
+                message = task['args']['device'] + '已打开。'
+                announce('正在处理。')
+                announce(message)
+                results[task['id']] = {'status': 'success', 'message': message, 'internal': 123}
+            return results
+        trace, _ = self.dialogue(['开两盏灯', '刚打开了什么', '退出助手'],
+                                 [plan, {'reply': '两盏灯。', 'tasks': []}], executor=execute_pair)
+        history = [h for event, h in trace if event == 'planning_history'][-1]
+        self.assertEqual(history, [{'role': 'user', 'content': '（上一轮语音）'},
+                                   {'role': 'assistant', 'content': '天际线灯已打开。 壁灯已打开。'}])
+
+    def test_failed_playback_drops_previous_and_unheard_answers(self):
+        """播报失败时清空已有记忆，未听到的回复也不能写入。"""
+        def play(text):
+            """只中断第二轮播放，保留错误恢复和下一轮的真实路径。"""
+            if text == '二十九。':
+                raise AudioError('开始未确认')
+        trace, _ = self.dialogue(['四乘六', '再加五', '你好', '退出助手'],
+                                 [{'reply': text, 'tasks': []} for text in ('二十四。', '二十九。', '你好。')],
+                                 on_play=play)
+        histories = [h for event, h in trace if event == 'planning_history']
+        self.assertEqual(histories[1][1]['content'], '二十四。')
+        self.assertEqual(histories[2], [])
+
+    def test_processing_failure_clears_history_and_recovery_notice_is_not_an_answer(self):
+        """模型和网络处理失败后重新开始，错误提示不作为上一轮回答。"""
+        answer = {'reply': '二十四。', 'tasks': []}
+        for error in (ValueError('invalid'), ProviderNetworkError('offline')):
+            with self.subTest(error=type(error).__name__):
+                trace, _ = self.dialogue(['四乘六', '再加一', '你好', '退出助手'], [answer, error, answer])
+                histories = [h for event, h in trace if event == 'planning_history']
+                self.assertTrue(histories[1])
+                self.assertEqual(histories[2], [])
 
     def test_clarification_remembers_previous_question_without_wake(self):
         trace, calls = self.dialogue(['打开灯', '天际线灯', '退出语音助手'],

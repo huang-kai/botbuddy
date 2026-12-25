@@ -27,7 +27,7 @@ class AudioOutput:
                 self.media = NativeMedia(self.robot)
             self.media.wait_ready()
 
-    def play(self, path, *, on_finished=None):
+    def play(self, path, *, on_started=None, on_finished=None):
         """串行播放提示音，直到反馈确认且本轮清理结束才释放锁。"""
         if self.owner == threading.get_ident():
             raise AudioError('音频回调不能重复进入播放接口。')
@@ -42,7 +42,7 @@ class AudioOutput:
                 raise AudioError('音频会话已经关闭。')
             if self.media is None:
                 raise AudioError('播放通道尚未初始化。')
-            self.media.play(path, on_finished=on_finished)
+            self.media.play(path, on_started=on_started, on_finished=on_finished)
         finally:
             self.owner = None
             self.lock.release()

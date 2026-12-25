@@ -217,6 +217,16 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(mic.phase, 'waiting')
         self.assertTrue(self.submit().tts_resp.is_success)
 
+    def test_unknown_stop_during_sdk_speech_propagates_to_host(self):
+        """SDK 播报也必须上报停止未确认，避免与下一轮声音重叠。"""
+        from botbuddy.core.engine import CleanupUnconfirmed
+        mic = self.listening_mic()
+        self.bridge.busy = False
+        self.submit()
+        with self.assertRaises(CleanupUnconfirmed):
+            self.bridge.drain(Mock(side_effect=CleanupUnconfirmed('停止未确认')), mic)
+        self.assertIsNone(self.bridge.pending)
+
     def test_partial_start_and_normal_exit_destroy_owned_endpoints(self):
         self.node.create_service.side_effect = RuntimeError('failed')
         with self.assertRaises(RuntimeError):

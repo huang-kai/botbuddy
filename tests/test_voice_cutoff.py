@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -164,10 +165,10 @@ class CutoffTests(unittest.TestCase):
         self.assertEqual(self.requests[-1], (7, []))
         self.publish(1, 'late-echo', stamp=100.3)
         self.publish(3, 'late-echo')
-        self.publish(1, 'question', bytes(32000))
-        self.publish(3, 'question', bytes(16000))
+        self.publish(1, 'question', b'ab' * 16000)
+        self.publish(3, 'question', b'cd' * 8000)
         self.settle(mic)
-        self.assertEqual(mic.events.get_nowait()[2], bytes(48000))
+        self.assertEqual(mic.events.get_nowait()[2], b'ab' * 16000 + b'cd' * 8000)
         self.assertTrue(mic.events.empty())
 
     def test_rewake_discards_current_and_pending_speech(self):
@@ -299,6 +300,24 @@ class CutoffTests(unittest.TestCase):
         mic.listen(previous)
         self.assertEqual(mic.deadline, deadline)
         self.assertEqual(mic.events.get_nowait()[1], 'native_listening')
+
+    def test_rewake_during_standby_sdk_playback_opens_a_new_window(self):
+        """待机发起的 SDK 播报也能被唤醒，旧任务收尾不能撤销新订阅。"""
+        mic = self.microphone()
+        old = mic.generation
+        mic.idle(old)
+        mic.playback_generation = old
+        self.assertIsNone(mic.vad_subscription)
+        self.publish(event='speaker')
+        mic.playback_generation = None
+        mic.wait_for_listening(old)
+        self.assertFalse(mic.current(old))
+        self.assertEqual(mic.phase, 'waking')
+        self.reply('speaker')
+        mic.check_health()
+        self.assertEqual(mic.phase, 'listening')
+        self.assertEqual(mic.deadline, self.now + 30)
+        self.assertEqual([mask for mask, _ in self.requests], [7])
 
     def test_wake_timeout_and_interrupted_or_failed_reply(self):
         """没有起始、丢失结束、应答中断或失败均不能让门控永久卡住。"""
@@ -571,6 +590,88 @@ class CutoffTests(unittest.TestCase):
         mic.close()
         self.assertEqual(self.requests[-1], (63, []))
 
+    def test_rejected_audio_cannot_renew_the_listening_window(self):
+        """原厂误报全静音和不足 200ms 的整句时，既不送模型也不延后退订。"""
+        mic = self.microphone()
+        self.open_window(mic)
+        for second, samples in ((110, b'ab' * 3184), (120, bytes(6400)), (129, bytes(16000))):
+            with self.subTest(second=second):
+                self.now = second
+                self.publish(1, pcm=samples[:1600])
+                self.publish(3, pcm=samples[1600:])
+                self.settle(mic)
+                self.assertTrue(mic.events.empty())
+                self.assertEqual(mic.deadline, 130)
+        self.now = 130
+        mic.check_health()
+        self.assertEqual(mic.events.get_nowait()[1], 'timeout')
+        self.assertNotIn('/aima/agent/vad_result', self.subscriptions)
+
+    def test_two_short_segments_can_complete_one_quiet_utterance(self):
+        """两段各 100 毫秒的低音量短答按整句判断，不提前丢弃首段。"""
+        mic = self.microphone()
+        self.open_window(mic)
+        for event in ('first', 'second'):
+            self.now += .2
+            self.publish(1, event, b'\x01\x00' * 800)
+            self.publish(3, event, b'\xff\xff' * 800)
+            self.assertTrue(mic.events.empty())
+            self.assertEqual(mic.deadline, 130)
+        tail = self.now
+        self.settle(mic)
+        self.assertEqual(mic.events.get_nowait()[2], (b'\x01\x00' * 800 + b'\xff\xff' * 800) * 2)
+        self.assertEqual(mic.deadline, tail + 30)
+
+    def test_merge_across_deadline_requires_a_valid_start_inside_window(self):
+        """截止前已收到有效语音时保留紧随的后半句，纯静音不能让过期指令混入。"""
+        mic = self.microphone()
+        self.open_window(mic)
+        self.now = 129.8
+        self.publish(1, 'quiet', bytes(3200))
+        self.publish(3, 'quiet', bytes(3200))
+        self.now = 130.1
+        self.publish(1, 'late')
+        self.publish(3, 'late')
+        self.settle(mic)
+        self.assertEqual(mic.events.get_nowait()[1], 'timeout')
+        self.open_window(mic, 'again')
+        self.now += 29.8
+        self.publish(1, 'first', b'ab' * 1600)
+        self.publish(3, 'first', b'cd' * 1600)
+        self.now += .3
+        self.publish(1, 'second', b'ef' * 1600)
+        self.publish(3, 'second', b'gh' * 1600)
+        tail = self.now
+        self.settle(mic)
+        self.assertEqual(mic.events.get_nowait()[2], b'ab' * 1600 + b'cd' * 1600 + b'ef' * 1600 + b'gh' * 1600)
+        self.assertEqual(mic.deadline, tail + 30)
+
+    def test_rms_200_is_observation_only_even_with_preroll(self):
+        """整句低于阈值、只有尾帧响或恰好达到 200 时，均按原样送出并从尾帧续时。"""
+        mic = self.microphone()
+        self.open_window(mic)
+        for pcm, rms, peak, frames in (
+                (b'\xc7\x00' * 3200, '199.0', '199.0', '0/10'),
+                (b'\x38\xff' * 3200, '200.0', '200.0', '10/10'),
+                (bytes(12160) + b'\x90\x01' * 320, '89.4', '400.0', '1/20'),
+                (bytes(6400) + b'\x00\x80', '579.2', '32768.0', '1/11'),
+                (bytes(6400) + b'\x01\x00', '0.0', '1.0', '0/11')):
+            with self.subTest(frames=frames):
+                self.now += 1
+                self.publish(1, pcm=pcm[:-640])
+                self.publish(3, pcm=pcm[-640:])
+                tail = self.now
+                with self.assertLogs('botbuddy.integrations.primebot.voice_cutoff', level='INFO') as output:
+                    self.settle(mic)
+                self.assertEqual(mic.events.get_nowait()[2], pcm)
+                self.assertEqual(mic.deadline, tail + 30)
+                mic.listen(mic.generation, reset_deadline=False)
+                log = ' '.join(output.output)
+                self.assertIn('rms_mode=observe', log)
+                self.assertIn(' rms=' + rms, log)
+                self.assertIn('max_frame_rms=' + peak, log)
+                self.assertIn('frames_ge_200=' + frames, log)
+
     def test_complete_vad_renews_window_even_without_a_spoken_response(self):
         """尾帧刷新计时，模型未播报时也保留 30 秒；重复唤醒不能重开过期窗口。"""
         mic = self.microphone()
@@ -680,7 +781,7 @@ class CutoffTests(unittest.TestCase):
                 cutoff_types()
         self.assertFalse(self.requests)
 
-    def dialogue(self, inputs, responses, registry=None, **options):
+    def dialogue(self, inputs, responses, registry=None, *, on_play=None, **options):
         """模拟原厂订阅、模型和音频输出，驱动实际语音主循环。"""
         from botbuddy.config.storage import config_path, write_config
         from botbuddy.core.engine import Context
@@ -694,6 +795,8 @@ class CutoffTests(unittest.TestCase):
             action = next(events)
             if action == 'stop':
                 raise KeyboardInterrupt()
+            if action == 'tick':
+                return
             if action == 'timeout':
                 self.now += 31
             elif action is None or isinstance(action, str):
@@ -706,9 +809,13 @@ class CutoffTests(unittest.TestCase):
         events = iter([*inputs, 'stop'])
         robot.spin = spin
         played = []
-        def play(path, on_finished=None, **kwargs):
-            """记录模拟播报并触发完成回调。"""
+        def play(path, on_finished=None, on_started=None):
+            """模拟原厂开始、播报中的主节点检查和自然结束。"""
             played.append(path.read_bytes())
+            if on_started:
+                on_started()
+            if on_play:
+                on_play(len(played), output.call_args.args[0])
             if on_finished:
                 on_finished()
         with contextlib.ExitStack() as stack:
@@ -722,9 +829,9 @@ class CutoffTests(unittest.TestCase):
                                       return_value=NS(series='Q1', sku='fixture', soc_index='0')))
             stack.enter_context(patch('botbuddy.integrations.primebot.robot_audio.audio_session',
                                       return_value=contextlib.nullcontext(robot)))
-            stack.enter_context(patch('botbuddy.voice.audio.AudioOutput',
-                                     return_value=NS(prepare=lambda host: None, play=play, close=lambda: None,
-                                                     ensure_idle=lambda: None)))
+            output = stack.enter_context(patch('botbuddy.voice.audio.AudioOutput',
+                                               return_value=NS(prepare=lambda host: None, play=play,
+                                                               close=lambda: None, ensure_idle=lambda: None)))
             opener = stack.enter_context(patch('urllib.request.build_opener'))
             http = opener.return_value.open
             http.side_effect = [io.BytesIO(r if isinstance(r, bytes) else json.dumps(r).encode()) for r in responses]
@@ -743,6 +850,118 @@ class CutoffTests(unittest.TestCase):
         self.assertNotIn('language_hints', json.loads(second.data)['input'])
         self.assertEqual(played, [wav])
         self.assertEqual([mask for mask, _ in self.requests], [7, 63])
+
+    def test_rewake_during_story_skips_remaining_audio_and_preserves_completed_history(self):
+        """在第一段播放时重新唤醒，验证下一轮只看见之前完整播出的回答。"""
+        from test_tts import tts_fixture
+        wav, _ = tts_fixture()
+        story = '甲' * 64 + '。' + '乙' * 64 + '。' + '丙' * 52
+        replies = ['四乘六是二十四。', story, '再加五是二十九。']
+        responses = [{'choices': [{'finish_reason': 'stop', 'message': {'content': text}}]} for text in replies]
+
+        def interrupt(index, checkpoint):
+            """无效唤醒和普通分段不打断，新的唤醒使旧回调立即失效。"""
+            if index == 2:
+                self.publish(event='wake')
+                self.publish(1)
+                self.publish(3)
+                checkpoint()
+                self.now += .3
+                self.publish(event='again')
+                self.reply('again')
+                checkpoint()
+
+        with patch('botbuddy.voice.speech_cache.synthesize_wav', return_value=wav) as synth, \
+                self.assertLogs('botbuddy', 'INFO') as logs:
+            played, requests = self.dialogue(['wake', 1, 3, 1, 3, 'tick', 1, 3], responses, on_play=interrupt)
+        self.assertEqual(len(played), 3)
+        self.assertEqual(len(requests), 3)
+        self.assertNotIn('丙' * 52, [call.args[0] for call in synth.call_args_list])
+        history = json.loads(requests[-1].data)['messages'][1:-1]
+        self.assertEqual([entry['content'] for entry in history[1::2]], [replies[0]])
+        self.assertEqual(sum('VOICE_PLAYBACK_INTERRUPTED' in line for line in logs.output), 1)
+        self.assertFalse(any('TURN_ERROR' in line or 'AUDIO_ERROR' in line for line in logs.output))
+        self.assertEqual([mask for mask, _ in self.requests], [7, 63])
+
+    def test_prepare_only_one_segment_ahead_and_play_in_order(self):
+        """用事件验证合成和播放确实重叠，提前合成时不能占用播放线程或提交第三段。"""
+        from botbuddy.voice.audio_format import wav_16k
+        parts = ['甲' * 64 + '。', '乙' * 64 + '。', '丙' * 52]
+        clips = [wav_16k(bytes(3200 + i * 2)) for i in range(3)]
+        answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': ''.join(parts)}}]}
+        prepared, observations = [], []
+        ready = [threading.Event() for _ in parts]
+        owner = threading.get_ident()
+
+        def synthesize(text, config):
+            """按文字生成能区分先后顺序的音频，通知主线程已开始准备。"""
+            index = parts.index(text)
+            prepared.append((index, threading.get_ident() == owner))
+            ready[index].set()
+            return clips[index]
+
+        def observe(index, checkpoint):
+            """模拟当前段还在播放，记录下一段是否已进入合成。"""
+            if index < len(parts):
+                observations.append((ready[index].wait(1), len(prepared), threading.get_ident() == owner))
+
+        with patch('botbuddy.voice.speech_cache.synthesize_wav', side_effect=synthesize):
+            played, _ = self.dialogue(['wake', 1, 3], [answer], on_play=observe)
+        self.assertEqual(observations, [(True, 2, True), (True, 3, True)])
+        self.assertEqual(prepared, [(0, True), (1, False), (2, False)])
+        self.assertEqual(played, clips)
+
+    def test_last_three_replies_survive_rewake_and_silence_without_old_audio(self):
+        """直接再唤醒、静默退订后再唤醒都能接话，只发送当前这段录音。"""
+        from test_tts import tts_fixture
+        wav, result = tts_fixture()
+        replies = ['四乘六是二十四。', '再加五是二十九。', '三十。', '三十一。', '三十二。']
+        responses = []
+        for reply in replies:
+            responses.extend([{'choices': [{'finish_reason': 'stop', 'message': {'content': reply}}]}, result, wav])
+        inputs = ['kw1', 1, 3, 'kw2', 1, 3, 1, 3, 1, 3, 'timeout', 'kw3', 1, 3]
+        played, requests = self.dialogue(inputs, responses)
+        self.assertEqual(played, [wav] * len(replies))
+        self.assertEqual(len(requests), 3 * len(replies))
+        for i, request in enumerate(requests[::3]):
+            messages = json.loads(request.data)['messages']
+            expected = []
+            for reply in replies[max(0, i - 3):i]:
+                expected.extend([{'role': 'user', 'content': '（上一轮语音）'},
+                                 {'role': 'assistant', 'content': reply}])
+            self.assertEqual(messages[1:-1], expected)
+            self.assertEqual(messages[-1]['content'][0]['type'], 'input_audio')
+        self.assertEqual([mask for mask, _ in self.requests], [7, 63])
+
+    def test_rewake_ends_unfinished_request_but_keeps_the_spoken_question(self):
+        """同一句追问在原窗口可以补充，重新唤醒后只能作为问答背景。"""
+        from test_tts import tts_fixture
+        from test_voice import VoiceRegistry
+        wav, result = tts_fixture()
+        question = '您要关哪个房间的灯？'
+        answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': question}}]}
+        noise = {'type': 'function', 'id': 'ignore', 'function': {
+            'name': 'voice_control', 'arguments': json.dumps({'words': '无有效语音'})}}
+        silent = {'choices': [{'finish_reason': 'tool_calls', 'message': {'tool_calls': [noise]}}]}
+        played, requests = self.dialogue(['kw1', 1, 3, 1, 3, 'kw2', 1, 3],
+                                         [answer, result, wav, silent, silent], VoiceRegistry())
+        self.assertEqual(played, [wav])
+        before, after = [json.loads(request.data)['messages'] for request in requests[-2:]]
+        self.assertEqual(before[1:-1], after[1:-1])
+        self.assertEqual(after[-2]['content'], question)
+        self.assertNotIn('当前没有待补充的操作', before[0]['content'])
+        self.assertIn('当前没有待补充的操作', after[0]['content'])
+
+    def test_restarting_with_same_cache_forgets_the_conversation(self):
+        """退出后复用同一目录和提示音缓存，首次模型请求仍然没有上次回答。"""
+        from test_tts import tts_fixture
+        wav, result = tts_fixture()
+        answer = {'choices': [{'finish_reason': 'stop', 'message': {'content': '二十四。'}}]}
+        self.dialogue(['kw1', 1, 3], [answer, result, wav])
+        played, requests = self.dialogue(['kw2', 1, 3], [answer])
+        self.assertEqual(played, [wav])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(json.loads(requests[0].data)['messages']), 2)
 
     def test_empty_catalog_recovers_unavailable_skill_on_same_audio_turn(self):
         """重放空目录误读技能，核对同一段 WAV 继续问答并且只播模型的回答。"""
@@ -879,7 +1098,11 @@ class CutoffTests(unittest.TestCase):
         """收音时立即再唤醒也要清空待确认计划。"""
         self.check_new_wake_confirmation([])
 
-    def check_new_wake_confirmation(self, pause):
+    def test_rewake_in_confirmation_speech_cannot_authorize_an_old_task(self):
+        """确认问题还没播完就被打断，之后不再接受对这次操作的确认。"""
+        self.check_new_wake_confirmation([], during_playback=True)
+
+    def check_new_wake_confirmation(self, pause, *, during_playback=False):
         """用模拟灯控验证唤醒之后不能确认上一轮的动作。"""
         from test_tts import tts_fixture
         from test_voice import VoiceRegistry
@@ -893,18 +1116,29 @@ class CutoffTests(unittest.TestCase):
         task = dict(id='light', skill='yeelight', action='set_power', after=[],
                     args=dict(power=True, scope='device', room='', device='餐桌灯'))
         wav, result = tts_fixture()
-        played, requests = self.dialogue(['kw1', 1, 3, *pause, 'kw2', 1, 3], [
+        previous_reply = '四乘六等于二十四。'
+        def interrupt(index, checkpoint):
+            """只打断第二次播放，即等待用户确认的提示。"""
+            if during_playback and index == 2:
+                self.publish(event='kw2')
+                self.reply('kw2')
+                checkpoint()
+        wake = 'tick' if during_playback else 'kw2'
+        played, requests = self.dialogue(['kw1', 1, 3, 1, 3, *pause, wake, 1, 3], [
+            {'choices': [{'finish_reason': 'stop', 'message': {'content': previous_reply}}]}, result, wav,
             tool('read', 'read_skill_file', dict(skill='yeelight', path='SKILL.md')),
             tool('run', 'execute_tasks', {'tasks': [task]}), result, wav,
             tool('noise', 'voice_control', dict(words='无有效语音')),
-        ], registry, dialect='yue')
-        self.assertEqual(played, [wav])
+        ], registry, dialect='yue', on_play=interrupt)
+        self.assertEqual(played, [wav, wav])
         self.assertEqual(light.confirmation.call_args.args[2], '')
-        question = json.loads(requests[2].data)['input']['text']
+        question = json.loads(requests[-3].data)['input']['text']
         self.assertIn('餐桌灯', question)
         self.assertIn('请讲', question)
         latest = json.loads(requests[-1].data)
         controls = next(t['function'] for t in latest['tools'] if t['function']['name'] == 'voice_control')
         self.assertNotIn('确认', controls['parameters']['properties']['words']['enum'])
-        self.assertEqual(len(latest['messages']), 2)
+        self.assertIn('当前没有待补充的操作', latest['messages'][0]['content'])
+        self.assertEqual(latest['messages'][1:-1], [
+            {'role': 'user', 'content': '（上一轮语音）'}, {'role': 'assistant', 'content': previous_reply}])
         light.run.assert_not_called()

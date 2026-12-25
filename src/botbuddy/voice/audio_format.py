@@ -1,9 +1,26 @@
-"""封装 VAD 录音并校验提示音，原厂播放器只接收 16 kHz 单声道 PCM16 WAV。"""
+"""观测 VAD 音量、封装录音并校验原厂播放器使用的 16 kHz 单声道 PCM16 WAV。"""
 import io
+import math
 import wave
 from botbuddy.providers.errors import TtsError
 
 MAX_BYTES = 8 * 1024 * 1024
+
+
+def pcm_levels(pcm):
+    """按 20 毫秒观测非空 PCM16 的 RMS。末帧按实际样本数统计，不补零。"""
+    samples = memoryview(pcm).cast('h')
+    frame_size = 320  # 16 kHz，每帧 320 个采样点。
+    total = peak = above = frames = 0
+    for offset in range(0, len(samples), frame_size):
+        frame = samples[offset:offset + frame_size]
+        energy = sum(sample * sample for sample in frame)
+        total += energy
+        level = math.sqrt(energy / len(frame))
+        peak = max(peak, level)
+        above += level >= 200
+        frames += 1
+    return math.sqrt(total / len(samples)), peak, above, frames
 
 
 def wav_16k(pcm):

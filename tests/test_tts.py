@@ -12,6 +12,7 @@ import tempfile
 from unittest.mock import Mock
 from botbuddy.voice.speech_cache import SpeechCache, NETWORK_ERROR_PROMPT
 from botbuddy.voice.audio_format import validate_wav
+from botbuddy.voice.phrasing import speech_parts
 
 
 def tts_fixture(rate=16000):
@@ -25,6 +26,44 @@ def tts_fixture(rate=16000):
 
 
 class TtsTests(unittest.TestCase):
+    def test_speech_keeps_numbers_times_and_words_together(self):
+        """数值和单位、时间及英文词内部都不应当作停顿。"""
+        for token in ('10:30', '23.5℃', '1,280公里', '12.5 kg', '12千瓦时', 'BotBuddy'):
+            with self.subTest(token=token):
+                prefix = '甲' * 97
+                tail = token + '就可以了'
+                self.assertEqual(speech_parts(prefix + tail), [prefix, tail])
+                self.assertEqual(speech_parts('甲' * 70 + '，' + '乙' * 12 + tail * 2),
+                                 ['甲' * 70 + '，', '乙' * 12 + tail * 2])
+        self.assertEqual(speech_parts('w' * 210), ['w' * 100, 'w' * 100, 'w' * 10])
+
+    def test_punctuation_just_beyond_tts_limit_never_makes_an_oversized_part(self):
+        """上限以外的第一个标点、空格或单词不能把前一段推到 100 字以上。"""
+        for ending in ('。', ' 然后继续', 'BotBuddy'):
+            with self.subTest(ending=ending):
+                self.assertEqual(speech_parts('甲' * 103 + ending), ['甲' * 100, '甲甲甲' + ending])
+
+    def test_speech_never_sends_a_lone_full_stop_to_synthesis(self):
+        """正文恰好填满一段时，将最后一个词和标点一起移动，避免合成空响。"""
+        for last in ('好。', '好！”', 'BotBuddy.', '12.5公里。'):
+            with self.subTest(last=last):
+                prefix = '甲' * (100 - len(last.rstrip('。！”.')))
+                self.assertEqual(speech_parts(prefix + last), [prefix, last])
+        self.assertEqual(speech_parts('w' * 100 + '.'), ['w' * 99, 'w.'])
+
+    def test_long_speech_prefers_pause_then_word_and_keeps_closing_quotes(self):
+        """从真实停顿处切分，弱标点和空格不能挤掉完整句子的结尾。"""
+        for first, gap, last in (
+                ('甲' * 57 + '。”', '', '乙' * 21 + '，' + '丙' * 33),
+                ('あ' * 66 + '。」', '', 'い' * 40),
+                ('أ' * 65 + '؟', ' ', 'ب' * 42),
+                ('甲' * 88 + '，', '', '可以稍作休息 再一起慢慢走回家'),
+                ('open ' * 18 + 'your', ' ', 'bedroom window'),
+                ('甲' * 95, '', '然后再告诉我时间'),
+                ('甲' * 100, '', '乙' * 15)):
+            with self.subTest(ending=first[-6:]):
+                self.assertEqual(speech_parts(first + gap + last), [first, last])
+
     def test_voice_session_requests_and_keeps_native_wav(self):
         """语音会话应请求 16 kHz，下载后的标准文件逐字节保留。"""
         from botbuddy.providers.qianwen import voice_models

@@ -11,6 +11,10 @@ from botbuddy.voice.audio_format import MAX_BYTES, validate_wav
 logger = logging.getLogger(__name__)
 
 
+class PlaybackFailure(AudioError):
+    """原厂返回异常终态，已确认的提前结束还需核对是否有新唤醒。"""
+
+
 def matched_publishers(subscription):
     """检查订阅匹配，防止短提示开始时错过第一条状态。"""
     method = getattr(subscription, 'get_publisher_count', None)
@@ -151,10 +155,7 @@ class NativeMedia:
             if state in self.confirmed_terminal:
                 self.submitted = False
             if state != self.end_status or self.started is None or at - self.started < self.duration - max(1, self.duration * .03):
-                logger.error('MEDIA_FAILURE %s', {'states': [s for _, s in self.events],
-                      'expected': round(self.duration, 3),
-                      'elapsed': None if self.started is None else round(at - self.started, 3)})
-                raise AudioError('原厂音频提前停止或播放失败。')
+                raise PlaybackFailure('原厂音频提前停止或播放失败。')
             logger.info('MEDIA_FINISHED trace_id=%s start_wait=%.3fs played=%.3fs',
                         self.trace_id, self.started - self.requested_at, at - self.started)
             return True
@@ -191,8 +192,8 @@ class NativeMedia:
             raise
         self.submitted = False
 
-    def play(self, path, on_finished=None):
-        """只提交原厂可直接读取的本地 WAV，自然结束后立即通知会话接话。"""
+    def play(self, path, on_finished=None, *, on_started=None):
+        """首次收到播放中反馈才准备下一段，只有自然结束才通知会话接话。"""
         try:
             if not isinstance(path, Path) or path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
                 raise AudioError('提示音路径无效或文件过大。')
@@ -207,7 +208,18 @@ class NativeMedia:
                     if on_finished is not None:
                         on_finished()
                     return
+                if on_started is not None and self.started is not None:
+                    on_started()
+                    on_started = None
         except AudioError as error:
+            if isinstance(error, PlaybackFailure):
+                # 两个执行器的通知可能乱序。仅在已确认停止时补查唤醒，错误和超时仍直接上报。
+                if not self.submitted:
+                    for _ in range(3):
+                        self.robot.spin()
+                logger.error('MEDIA_FAILURE trace_id=%s states=%s expected=%.3f elapsed=%s',
+                             self.trace_id, [s for _, s in self.events], self.duration,
+                             None if self.started is None else round(self.events[-1][0] - self.started, 3))
             # 停止确认也可能超时，先留下本次播放的原始错误，供对照原厂日志。
             if self.submitted:
                 logger.error('MEDIA_PLAYBACK_ERROR trace_id=%s %s', self.trace_id, error)

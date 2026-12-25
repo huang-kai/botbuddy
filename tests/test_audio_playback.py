@@ -12,6 +12,8 @@ from botbuddy.integrations.primebot.native_media import NativeMedia, matched_pub
 from tempfile import TemporaryDirectory
 import wave
 from botbuddy.voice.audio_format import wav_16k
+from botbuddy.voice.playback import SpeechPlayback
+from botbuddy.voice.speech_cache import SpeechCache
 
 
 class AudioOutputTests(unittest.TestCase):
@@ -180,6 +182,134 @@ class AudioOutputTests(unittest.TestCase):
                     output.close()
 
 
+class SpeechPlaybackTests(unittest.TestCase):
+    """联测分段调度、真实缓存、播放锁和按 trace 停止的行为。"""
+
+    def setUp(self):
+        """隔离 WAV 文件，用可控会话编号模拟主节点收到有效唤醒。"""
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.mic = SimpleNamespace(generation=0, current=lambda value: value == self.mic.generation)
+        self.synth = Mock(return_value=wav_16k(bytes(64000)))
+        self.cache = SpeechCache(self.root, self.synth, limit=1)
+        self.pump = Mock()
+        self.speech = SpeechPlayback(self.cache, self.mic, self.pump)
+        self.finished = Mock()
+
+    def interrupted_media(self, *, end_first=False, fail_stop=False):
+        """让主节点收到唤醒，控制原厂终态在唤醒前到达或由停止服务返回。"""
+        media = NativeMediaTests().player()
+        media.start = Mock()
+        media.stop_type = SimpleNamespace(Request=lambda: SimpleNamespace(trace_id=''))
+        media.robot = Mock()
+        media.call = Mock(side_effect=AudioError('停止服务异常') if fail_stop else None)
+
+        def spin():
+            """先开播，按需提前结束，再送来有效唤醒。"""
+            if not media.events:
+                media.events.append((1, 2))
+            elif end_first and media.submitted:
+                media.events.append((1.5, 3))
+            else:
+                self.mic.generation += 1
+                self.speech.checkpoint()
+
+        def confirm(client, request, cancellable):
+            """只允许停止当前宿主的 trace，清理阶段不受原唤醒再次打断。"""
+            self.assertIs(client, media.stop_client)
+            self.assertEqual(request.trace_id, 'owned')
+            self.assertFalse(cancellable)
+            media.events.append((2, 4))
+
+        media.robot.spin.side_effect = spin
+        if not fail_stop:
+            media.call.side_effect = confirm
+        output = AudioOutput(self.speech.checkpoint)
+        output.media = media
+        return output
+
+    def test_wake_stops_only_own_trace_or_accepts_an_earlier_terminal(self):
+        """两种事件顺序都不能恢复旧接话窗口，已终止时不重复请求停止。"""
+        for end_first in (False, True):
+            output = self.interrupted_media(end_first=end_first)
+            with self.subTest(end_first=end_first), patch('time.monotonic', return_value=2), \
+                    self.assertLogs('botbuddy', 'INFO') as logs:
+                self.assertFalse(self.speech.play(output, '这是当前回答。', self.finished))
+            self.assertFalse(any('MEDIA_FAILURE' in line for line in logs.output))
+            self.assertEqual(output.media.call.call_count, 0 if end_first else 1)
+            self.finished.assert_not_called()
+            output.ensure_idle()
+
+    def test_unconfirmed_stop_is_never_treated_as_a_successful_interruption(self):
+        """停止失败需要保留故障，不能覆盖成正常打断或继续播放。"""
+        output = self.interrupted_media(fail_stop=True)
+        with patch('time.monotonic', return_value=2), self.assertRaisesRegex(AudioError, '停止服务异常'):
+            self.speech.play(output, '停止测试。', self.finished)
+        output.media.call.assert_called_once()
+        self.finished.assert_not_called()
+        with self.assertRaises(CleanupUnconfirmed):
+            output.ensure_idle()
+
+    def test_wake_while_waiting_for_prefetch_never_publishes_late_result(self):
+        """段间唤醒不等云端返回，旧 WAV 不能落盘、挤掉新缓存或重新播出。"""
+        blocked, release = threading.Event(), threading.Event()
+        first, last = '甲' * 90 + '。', '乙' * 20
+        played = []
+
+        def synthesize(text):
+            """只阻塞第二段的网络，下一轮首句仍可正常合成。"""
+            if text == last:
+                blocked.set()
+                if not release.wait(3):
+                    raise TimeoutError('等待预合成测试释放')
+            return self.synth.return_value
+
+        def play(path, on_started, on_finished):
+            """第一段正常结束，等主线程开始等下一段时才触发唤醒。"""
+            played.append(path)
+            if on_started:
+                on_started()
+                self.assertTrue(blocked.wait(1))
+                self.pump.side_effect = wake_on_second_check
+            if on_finished:
+                on_finished()
+
+        def wake_on_second_check():
+            """跳过进入段间的检查，在等待未完成任务时送达唤醒。"""
+            nonlocal checks
+            checks += 1
+            if checks == 2:
+                self.mic.generation += 1
+
+        checks = 0
+        self.synth.side_effect = synthesize
+        output = SimpleNamespace(play=play)
+        try:
+            self.assertFalse(self.speech.play(output, first + last, self.finished))
+            self.assertTrue(self.speech.worker.is_alive())
+            self.finished.assert_not_called()
+            self.assertTrue(self.speech.play(output, '新回答。', self.finished))
+        finally:
+            release.set()
+            self.speech.worker.join(1)
+        self.assertEqual(len(played), 2)
+        self.assertEqual(list(self.root.glob('*.wav')), [played[-1]])
+        self.finished.assert_called_once_with()
+
+    def test_failed_prefetch_is_not_retried_or_played(self):
+        """只有轮到失败的那一段才报告错误，不能重新收费或误开接话窗口。"""
+        from botbuddy.providers.errors import TtsNetworkError
+        self.synth.side_effect = [self.synth.return_value, TtsNetworkError('offline')]
+        output = Mock()
+        output.play.side_effect = lambda path, on_started, on_finished: on_started()
+        with self.assertRaises(TtsNetworkError):
+            self.speech.play(output, '甲' * 90 + '。' + '乙' * 20, self.finished)
+        self.assertEqual(self.synth.call_count, 2)
+        self.assertEqual(output.play.call_count, 1)
+        self.finished.assert_not_called()
+
+
 class NativeMediaTests(unittest.TestCase):
     def player(self):
         player = NativeMedia.__new__(NativeMedia)
@@ -248,14 +378,14 @@ class NativeMediaTests(unittest.TestCase):
             status = next(states)
             order.append(status)
             player.on_status(SimpleNamespace(trace_id=player.trace_id, tts_status=SimpleNamespace(value=status)))
-        states = iter([2, 3])
+        states = iter([2, 2, 3])
         player.robot = SimpleNamespace(spin=spin)
         player.call = accept
         with TemporaryDirectory() as root, patch('subprocess.Popen', side_effect=AssertionError('禁止外部进程')):
             path = Path(root) / 'prompt.wav'
             path.write_bytes(wav_16k(bytes(16000)))
-            player.play(path, on_finished=lambda: order.append('finished'))
-        self.assertEqual(order, ['accepted', 2, 3, 'finished'])
+            player.play(path, on_started=lambda: order.append('started'), on_finished=lambda: order.append('finished'))
+        self.assertEqual(order, ['accepted', 2, 'started', 2, 3, 'finished'])
 
     def test_unmatched_subscription_never_submits_play(self):
         p = self.player()

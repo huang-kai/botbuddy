@@ -247,6 +247,18 @@ class VoiceSlotTests(unittest.TestCase):
         self.assertEqual(self.audio(tool('voice_control', {'words': '取消'}, 'stop'),
                                     history=history, confirming=True).control, '取消')
 
+    def test_previous_window_question_does_not_enable_slot_completion(self):
+        """跨唤醒保留回答供问答，禁止沿用上一窗口的操作，误提案仍要确认。"""
+        history = [{'role': 'user', 'content': '（上一轮语音）'},
+                   {'role': 'assistant', 'content': '您要关哪个房间的灯？'}]
+        for active in (True, False):
+            with self.subTest(active=active):
+                proposal = self.audio(tool(self.action, self.args, 'new'), history=history, allow_followup=active)
+                messages = proposal.state.messages
+                self.assertEqual(messages[1:3], history)
+                self.assertEqual('当前是追问后的回答' in messages[0]['content'], active)
+                self.assertTrue(proposal.require_confirmation)
+
     def test_target_before_unsubmitted_promise_needs_correction(self):
         """即使承诺前带有目标名，也要检查是否真的提交了任务。"""
         history = [{'role': 'user', 'content': '（上一轮语音）'},
