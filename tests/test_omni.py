@@ -63,20 +63,58 @@ class OmniTests(unittest.TestCase):
                 self.assertIn('混说', system['content'])
                 self.assertIn('否定', system['content'])
                 self.assertIn('自然的' + name, system['content'])
+                self.assertNotIn('没听清就简短追问', system['content'])
+                self.assertIn('背景人声', system['content'])
+                self.assertIn('回声', system['content'])
                 self.assertNotIn('read_skill_file', system['content'])
                 self.assertNotIn('execute_tasks', system['content'])
                 self.assertEqual([t['function']['name'] for t in body['tools']], ['voice_control'])
                 self.assertEqual(audio['content'][0]['type'], 'input_audio')
                 words = body['tools'][-1]['function']['parameters']['properties']['words']['enum']
                 self.assertNotIn('确认', words)
+                self.assertIn('无有效语音', words)
+                self.assertNotIn('未听清', words)
                 http.return_value = io.BytesIO(b'{"choices":[{"finish_reason":"stop","message":{"content":"OK"}}]}')
                 with self.assertRaises(ValueError):
                     plan_audio(b'ab' * 4000, registry, config, confirming=True)
                 pending = json.loads(http.call_args.args[0].data)
                 self.assertEqual([t['function']['name'] for t in pending['tools']], ['voice_control'])
+                choices = pending['tools'][0]['function']['parameters']['properties']['words']['enum']
+                self.assertTrue({'无有效语音', '确认', '取消'} <= set(choices))
+                self.assertNotIn('未听清', choices)
                 self.assertIn(confirm, pending['messages'][0]['content'])
                 self.assertNotIn('可发现技能', pending['messages'][0]['content'])
             self.assertEqual(http.call_count, 6)
+
+    def test_unclear_audio_does_not_submit_or_confirm_a_task(self):
+        """普通收音和待确认都只交还控制结果，不能因历史或工具附言而播报、执行。"""
+        from botbuddy.core.planner import plan_audio
+        from test_voice import VoiceRegistry
+        history = [{'role': 'assistant', 'content': '要打开餐桌灯吗？'}]
+        for confirming in (False, True):
+            call = {'type': 'function', 'id': 'ctl', 'function': {
+                'name': 'voice_control', 'arguments': json.dumps({'words': '无有效语音'})}}
+            with self.subTest(confirming=confirming), patch(
+                    'botbuddy.core.planner.chat', return_value={'tool_calls': [call], 'content': '请再说一次。'}) as chat:
+                result = plan_audio(b'ab' * 4000, VoiceRegistry(), {'dialect': '普通话', 'language': 'zh'},
+                                    history, confirming=confirming)
+                self.assertEqual(result.control, '无有效语音')
+                self.assertEqual(result, {'reply': '', 'tasks': []})
+                chat.assert_called_once()
+                messages, tools, _ = chat.call_args.args
+                self.assertIn('听不清', tools[-1]['function']['description'])
+                self.assertIn('听不清', messages[0]['content'])
+                self.assertEqual(messages[1:-1], [] if confirming else history)
+    def test_quiet_audio_preserves_clear_answers_and_missing_argument_questions(self):
+        """轻声仍可直接回答或追问缺少的参数，谈论听力的普通回复也原样保留。"""
+        from botbuddy.core.planner import plan_audio
+        from test_voice import QUIET_PCM, VoiceRegistry
+        for reply in ('十七。', '要关哪个房间的灯？', '“未听清”指没有听清楚声音。'):
+            with patch('botbuddy.core.planner.chat', return_value={'content': reply}) as chat:
+                result = plan_audio(QUIET_PCM, VoiceRegistry(), {'dialect': '普通话'})
+                self.assertEqual(result, {'reply': reply, 'tasks': []})
+                self.assertFalse(result.control)
+                chat.assert_called_once()
 
     def test_cantonese_action_promises_still_require_a_real_tool(self):
         """粤语口头承诺也必须有对应的任务提交。"""
@@ -102,6 +140,7 @@ class OmniTests(unittest.TestCase):
         self.assertEqual(tools, [])
         self.assertIn('日语', messages[0]['content'])
         self.assertNotIn('execute_tasks', messages[0]['content'])
+        self.assertNotIn('没听清就简短追问', messages[0]['content'])
         self.assertEqual(messages[1], history[0])
         self.assertEqual(messages[2], chat.call_args_list[0].args[0][2])
         self.assertEqual(messages[-1]['tool_call_id'], 'ctx')

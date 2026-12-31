@@ -16,7 +16,7 @@ PHASE = (2 / SAMPLES) * np.exp((2j * np.pi / SAMPLES) * np.outer(np.arange(12, 2
 
 
 def delays(frame):
-    """对 6 个麦的 15 对通道做 GCC-PHAT，返回去掉公共延迟后的单位向量。"""
+    """对 6 个麦的 15 对通道做 GCC-PHAT，返回时差单位向量和本帧的方向质量分。"""
     # 机载 SDK 原始 8 通道的前两路是扬声器回采，不使用引擎内部重排后的通道编号。
     mics = np.frombuffer(frame, dtype='<i2').reshape(SAMPLES, 8)[:, 2:].T
     if not mics.any():
@@ -30,14 +30,20 @@ def delays(frame):
     weighted = cross / np.maximum(level, np.maximum(peak * .01, 1))
     # 只计算阵列范围内的互相关，省下对 15 对通道逐一做完整逆变换的开销。
     nearby = (weighted @ PHASE).real
-    lag = nearby.argmax(axis=1) - 18
-    if np.median(nearby.max(axis=1)) < .055:
+    peaks = nearby.max(axis=1)
+    # 先排除频点过少的干扰。再按每对麦本帧可达到的峰值归一化，避免误删窄带人声。
+    if np.median(peaks) < .015:
         return None
+    ceiling = (2 / SAMPLES) * np.abs(weighted).sum(axis=1)
+    quality = np.median(peaks / np.maximum(ceiling, 1e-6))
+    if quality < .30:
+        return None
+    lag = nearby.argmax(axis=1) - 18
     offsets = (np.bincount(LEFT, lag, minlength=6) - np.bincount(RIGHT, lag, minlength=6)) / 6
     scale = np.linalg.norm(offsets)
     if scale < 2 or np.median(np.abs(offsets[LEFT] - offsets[RIGHT] - lag)) > 1:
         return None
-    return offsets / scale
+    return offsets / scale, quality
 
 
 def main():
@@ -64,13 +70,14 @@ def main():
                 if len(frame) < SAMPLES * 16:
                     continue
                 at = time.time()
-                vector = delays(frame)
+                result = delays(frame)
                 frame.clear()
                 if not ready:
                     print('ready', flush=True)
                     ready = True
-                if vector is not None:
-                    print(f'{at:.4f}', *(f'{v:.4f}' for v in vector), flush=True)
+                if result is not None:
+                    vector, quality = result
+                    print(f'{at:.4f}', *(f'{v:.4f}' for v in vector), f'{quality:.6f}', flush=True)
         finally:
             capture.terminate()
             try:

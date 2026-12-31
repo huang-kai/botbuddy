@@ -195,7 +195,7 @@ class DialogueTests(unittest.TestCase):
                         pcm=QUIET_PCM))
                 if self.buffer is not None:
                     self.finish_utterance()
-        def plan_audio(pcm, registry, config, history, skill_context, context, *, confirming, allow_followup):
+        def plan_audio(pcm, registry, config, history, skill_context, context, *, confirming, allow_followup, on_new_request):
             from botbuddy.core.planner import Proposal, plan_audio as real_plan_audio
             self.assertEqual(pcm, QUIET_PCM * 2)
             try:
@@ -213,7 +213,8 @@ class DialogueTests(unittest.TestCase):
                 guard.return_value = '打开天际线灯'
             if agent_messages is not None:
                 return real_plan_audio(pcm, registry, config, history, skill_context, context,
-                                       confirming=confirming, allow_followup=allow_followup)
+                                       confirming=confirming, allow_followup=allow_followup,
+                                       on_new_request=on_new_request)
             return planner(text, registry, config, history)
         def prepare(text):
             if on_prepare:

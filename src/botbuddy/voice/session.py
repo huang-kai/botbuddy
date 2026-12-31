@@ -255,14 +255,15 @@ def serve(registry, context, sdk_bridge='botbuddy', *, dialect='zh', directional
                     check_cancel()
                     with measure('WAV 直传与规划'):
                         proposal = plan_audio(audio, registry, llm_config, history, skill_context, context=context,
-                                              confirming=pending_plan is not None, allow_followup=allow_followup)
+                                              confirming=pending_plan is not None, allow_followup=allow_followup,
+                                              on_new_request=discard_task)
                     check_cancel()
                     if not microphone.current(generation):
                         continue
                     control = proposal.control
                     if control == '无有效语音':
                         logger.info('VOICE_NO_SPEECH')
-                        microphone.listen(generation, reset_deadline=False)
+                        microphone.ignore_utterance(generation)
                         continue
                     if control in {'退出助手', '退出语音助手'}:
                         break

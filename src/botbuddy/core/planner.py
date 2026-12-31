@@ -13,9 +13,12 @@ from botbuddy.skills.slots import intent_name, voice_intents
 logger = logging.getLogger(__name__)
 HISTORY_MESSAGES = 3 * 2  # 每轮一条用户消息和一条助手回复。
 
-ANSWER_ONLY = '''你是 BotBuddy 机器人助手。直接回答用户的普通问题，没听清就简短追问。
+ANSWER_ONLY = '''你是 BotBuddy 机器人助手。直接回答用户的普通问题。
 当前没有可用的对应技能。需要实时数据或设备操作时，说明具体限制，能回答的部分照常回答。
 不要编造查询结果、承诺或声称已执行动作，也不要让用户重复已听清的问题。用自然口语回答，最多200字。'''
+
+VOICE_INPUT = '''只根据本轮录音判断，不靠历史猜测。静音、噪声、背景人声、回声、听不清内容或无法确定是否在对助手说话时，
+只调用 voice_control 选“无有效语音”，不要提示重说或执行任务。小声但能听懂的内容照常处理。'''
 
 SYSTEM = '''你是 BotBuddy 机器人应用 Agent，使用已发现的 Agent Skills 完成用户请求。
 先看目录。普通问答直接回答。没有匹配技能时，回答能回答的部分，说明无法查询的实时信息或无法执行的操作。
@@ -268,7 +271,9 @@ def advance(state, registry, voice_commands=()):
             if state.intents:
                 tools = [*(intent.tool for intent in state.intents.values()), *tools]
             tools = [*tools, {'type': 'function', 'function': {
-                'name': 'voice_control', 'description': '用户用任意语言明确要求退出助手，或在待确认时明确确认、取消，必须直接调用此工具。仅静音或纯噪声选无有效语音。',
+                'name': 'voice_control', 'description': (
+                    '听不清内容或无法确定在对助手说话时选无有效语音。'
+                    '用户用任意语言明确要求退出助手，或在待确认时明确确认、取消，必须直接调用此工具。'),
                 'parameters': {'type': 'object', 'properties': {'words': {'type': 'string', 'enum': list(voice_commands)}},
                                'required': ['words'], 'additionalProperties': False}}}]
         message = chat(state.messages, tools, state.config)
@@ -279,6 +284,8 @@ def advance(state, registry, voice_commands=()):
             reply = message.get('content', '')
             if not isinstance(reply, str) or len(reply) > 200:
                 raise ValueError('Agent 回复格式无效')
+            if direct and not reply.strip():
+                return Proposal({'reply': '', 'tasks': []}, state, control='无有效语音')
             if claims_action(reply) and (not state.tasks or state.failed):
                 if state.failed:
                     raise ValueError('本轮已有未成功任务，不能承诺自动重试。')
@@ -363,7 +370,7 @@ CONTROL_EXAMPLES = {
 
 @planning_connection()
 def plan_audio(pcm, registry, config, history=None, skill_context=None, context=None, *,
-               confirming=False, allow_followup=True):
+               confirming=False, allow_followup=True, on_new_request=None):
     """将本次 PCM 封装为 WAV。待确认时先隔离判断，只有新请求才能重新规划。"""
     from botbuddy.providers.qianwen.llm import audio_message
     confirm, cancel, leave = CONTROL_EXAMPLES.get(config.get('language'), ('确认', '取消', '退出助手'))
@@ -372,15 +379,20 @@ def plan_audio(pcm, registry, config, history=None, skill_context=None, context=
     if confirming:
         # 只给当前录音和会话控制工具，历史中的技能说明、播报和结果不能参与确认。
         instruction = (f"上一轮助手已问用户是否确认一项待执行操作。直接听本次录音，优先按{config['dialect']}理解，允许混说。"
+                       f"\n{VOICE_INPUT}\n"
                        f"只有单独明确确认（如“{confirm}”）可选确认。明确取消或否定（如“{cancel}”）选取消。"
-                       f"明确退出（如“{leave}”）选退出助手。静音或纯噪声选无有效语音。"
-                       "新的独立指令选新请求。矛盾、附带条件或含糊回答不能确认，选取消。必须调用 voice_control，只分类，不要回复。")
+                       f"明确退出（如“{leave}”）选退出助手。新的独立指令选新请求。"
+                       "听清的回答若矛盾、附带条件或含糊，选取消，不能确认。必须调用 voice_control，只分类，不要回复。")
         state = AgentState([{'role': 'system', 'content': instruction}, audio], config, context or Context(), {})
         choice = advance(state, registry, commands + ('确认', '取消', '新请求'))
         if choice.control != '新请求':
             return choice
+        # 重听同一段录音可能得到无效输入，也不能再确认上一个请求。
+        if on_new_request is not None:
+            on_new_request()
         allow_followup = False
     prompt = f"""直接听本轮录音，优先按{config['dialect']}理解，允许不同语言、方言和外语专名混说。
+{VOICE_INPUT}
 全部口头回复必须使用自然的{config['dialect']}口语。"""
     if registry.skills:
         prompt += """
@@ -392,8 +404,8 @@ def plan_audio(pcm, registry, config, history=None, skill_context=None, context=
 execute_tasks 的 args 只能填所选动作 parameters 中的字段。required 字段全部必填，
 包括本次不适用的字符串字段，用空字符串占位。必需的目标不明确时先询问用户，不能猜测。"""
     prompt += f"""
-注意否定和自我纠正。禁止做某事时口头回应，不执行该动作或反向动作。没听清只澄清，不执行任务。
-只有静音或纯噪声才用 voice_control 的“无有效语音”。明确要求退出助手（如“{leave}”）时用“退出助手”。
+注意否定和自我纠正。禁止做某事时口头回应，不执行该动作或反向动作。
+听懂请求但缺少必要参数时，直接追问缺少的信息。明确要求退出助手（如“{leave}”）时用“退出助手”。
 会话控制必须直接调用 voice_control 工具，不能输出 JSON、转述原话或用口头回复替代。"""
     return _plan(prompt, audio, registry, config, history, skill_context, context, commands,
                  allow_followup=allow_followup)

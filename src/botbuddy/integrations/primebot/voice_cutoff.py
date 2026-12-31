@@ -77,6 +77,7 @@ class CutoffVoiceInput:
         self.vad_subscription = None
         self.phase = 'muted'
         self.deadline = self.last_health_check = 0
+        self.previous_deadline = 0
         self.client = self.mask = self.wake = None
         self.recent_wakes = deque(maxlen=16)
         self.merge_until = None
@@ -198,8 +199,8 @@ class CutoffVoiceInput:
             self.deadline, self.spoken_at = 0, None
             self.set_vad(False)
             if self.direction:
-                # 等待阶段只测时差，首次唤醒才有同一时刻的方向参照。
-                self.direction.reset()
+                # 唤醒词可能跨过超时点。只解除旧方向，新唤醒仍仅取自身前 0.95 秒的时差。
+                self.direction.target = None
                 self.direction.start()
             self.opened_at_ns = self.robot.node.get_clock().now().nanoseconds
             self.phase = 'waiting'
@@ -219,6 +220,12 @@ class CutoffVoiceInput:
         if self.current(generation) and self.phase == 'muted':
             self.spoken_at = None
             self.deadline = time.monotonic() + WINDOW_SECONDS
+
+    def ignore_utterance(self, generation):
+        """撤销无效输入在尾帧的临时续时。判断期间若已到期，立即退订。"""
+        if self.current(generation) and self.phase == 'muted' and self.spoken_at is not None:
+            self.deadline = self.previous_deadline
+            self.listen(generation, reset_deadline=False)
 
     def listen(self, generation, *, reset_deadline=True, opened_at_ns=0):
         """播报完成后重新计时，未播报时沿用最近一次有效分段的截止时间。"""
@@ -302,6 +309,7 @@ class CutoffVoiceInput:
             logger.info('VOICE_VAD_DROP reason=%s audio_ms=%d', reason, len(audio) // 32)
             return
         self.spoken_at = self.last_packet_at
+        self.previous_deadline = self.deadline
         self.deadline = self.last_packet_at + WINDOW_SECONDS
         self.phase = 'muted'
         logger.info('VOICE_UTTERANCE segments=%d audio_ms=%d rms_mode=observe rms=%.1f '

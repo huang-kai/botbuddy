@@ -9,13 +9,50 @@ import sys
 import threading
 
 logger = logging.getLogger(__name__)
+MIN_FRAMES = 4
+# 理想阵列中侧向时差向量正交，带噪模拟的最低分约 -0.016，给边界估计留少量余量。
+MIN_SIMILARITY = -.02
+
+
+def similarity(left, right):
+    """比较两个时差单位向量，不把结果当作机器人坐标系的方位角。"""
+    return sum(a * b for a, b in zip(left, right))
+
+
+def mean_direction(samples):
+    """返回方向与一致性，帧数不足或向量均值过短时只提供诊断值。"""
+    if not samples:
+        return None, 0.
+    total = [0.] * 6
+    for vector, weight in samples:
+        for i, value in enumerate(vector):
+            total[i] += value * weight
+    length = math.hypot(*total)
+    consistency = length / sum(weight for _, weight in samples)
+    if len(samples) < MIN_FRAMES or consistency < .85:
+        return None, consistency
+    return [value / length for value in total], consistency
+
+
+def dominant_wake(samples):
+    """只对不稳定的唤醒词补选主方向，最多约 24 帧，不在整句提问上做两两比较。"""
+    weighted = [(vector, quality ** 2) for vector, quality in samples]
+    best, support = [], 0.
+    for center, _ in weighted:
+        group = [(v, w) for v, w in weighted if similarity(center, v) >= .80]
+        score = sum(w for _, w in group)
+        if score > support:
+            best, support = group, score
+    if support < .60 * sum(w for _, w in weighted):
+        return None
+    return mean_direction(best)[0]
 
 
 class WakeDirection:
     """按唤醒事件选择方向。没有足够证据时保留原厂收音。"""
 
     def __init__(self):
-        """仅保留方向向量，覆盖最长 18 秒的单句和唤醒词。"""
+        """仅保留时间、方向和质量分，覆盖最长 18 秒的单句和唤醒词。"""
         self.samples = deque(maxlen=500)
         self.target = self.process = None
 
@@ -37,15 +74,16 @@ class WakeDirection:
         self.reader.start()
 
     def read(self, proc):
-        """只接受时间和六个有限的时差分量，随时排空管道，避免模型等待期间积压。"""
+        """校验子进程传来的时间、六维时差和质量分，丢弃不完整或异常的帧。"""
         for line in proc.stdout:
             if line.strip() == 'ready':
                 logger.info('VOICE_DIRECTION ready')
                 continue
             try:
-                at, *vector = map(float, line.split())
-                if len(vector) == 6 and math.isfinite(at) and .99 < math.hypot(*vector) < 1.01:
-                    self.samples.append((at, vector))
+                at, *vector, quality = map(float, line.split())
+                if (math.isfinite(at) and len(vector) == 6 and .99 < math.hypot(*vector) < 1.01
+                        and .30 <= quality <= 1):
+                    self.samples.append((at, vector, quality))
             except ValueError:
                 continue
         if not proc.stdin.closed:
@@ -64,41 +102,44 @@ class WakeDirection:
             self.reader.join(timeout=1)
             proc.stdout.close()
             self.process = None
-        self.reset()
-
-    def reset(self):
-        """结束对话时清除目标和测量记录，下一次唤醒重新取样。"""
         self.target = None
         self.samples.clear()
 
-    def bearing(self, start, end):
-        """选择一致的主方向，丢弃太短、方向分散和通道不稳定的片段。"""
-        samples = [v for t, v in tuple(self.samples) if start <= t <= end]
-        if len(samples) < 4:
-            return None
-        total = [sum(axis) for axis in zip(*samples)]
-        length = math.hypot(*total)
-        if length < .85 * len(samples):
-            return None
-        return [x / length for x in total]
+    def window(self, start, end):
+        """截取同一时间窗的测向快照，避免读取期间新帧改变判断。"""
+        return [(v, q) for t, v, q in tuple(self.samples) if start <= t <= end]
 
     def follow(self, at, doa, mode):
-        """用本次唤醒词自身校准方向，未知角度或半平面时清空旧目标。"""
+        """每次唤醒重新锁定，先等权判断，仅在方向分散时按质量补选。"""
         self.target = None
+        samples, source = [], 'none'
         if mode == 1 and 0 <= doa < 360:
-            self.target = self.bearing(at - .95, at)
+            samples = self.window(at - .95, at)
+            self.target, _ = mean_direction([(v, 1.) for v, _ in samples])
+            if self.target is not None:
+                source = 'mean'
+            elif len(samples) >= MIN_FRAMES:
+                self.target = dominant_wake(samples)
+                if self.target is not None:
+                    source = 'cluster'
         self.samples.clear()
-        logger.info('VOICE_DIRECTION wake_deg=%s mode=%s locked=%s', doa, mode, self.target is not None)
+        logger.info('VOICE_DIRECTION wake_deg=%s mode=%s locked=%s frames=%d source=%s',
+                    doa, mode, self.target is not None, len(samples), source)
 
     def accept(self, start, end):
         """仅在两次测量都稳定且时差分布明显不同时拒绝该段，不把相似度当作方位角。"""
         if self.target is None:
+            logger.info('VOICE_DIRECTION fallback reason=no_target')
             return True
-        voice = self.bearing(start, end)
+        samples = self.window(start, end)
+        voice, consistency = mean_direction([(v, 1.) for v, _ in samples])
         if voice is None:
+            logger.info('VOICE_DIRECTION fallback reason=unstable_voice frames=%d consistency=%.4f',
+                        len(samples), consistency)
             return True
-        similarity = sum(a * b for a, b in zip(self.target, voice))
-        if similarity < .7:
-            logger.info('VOICE_DIRECTION ignored similarity=%.2f', similarity)
-            return False
-        return True
+        # 判定和日志使用相同精度，便于在设备上复核边界样本。
+        score = round(similarity(self.target, voice), 4)
+        accepted = score >= MIN_SIMILARITY
+        logger.info('VOICE_DIRECTION %s similarity=%.4f frames=%d consistency=%.4f',
+                    'accepted' if accepted else 'ignored', score, len(samples), consistency)
+        return accepted
